@@ -254,7 +254,8 @@ REMO_LIBS = $(FE)/element/nonlinearBeamColumn/matrixutil/MatrixUtil.o \
 	$(FE)/coordTransformation/LinearCrdTransf3d.o \
 	$(FE)/coordTransformation/PDeltaCrdTransf3d.o \
 	$(FE)/coordTransformation/CorotCrdTransf3d.o \
-	$(FE)/coordTransformation/CorotCrdTransfWarping3d.o
+	$(FE)/coordTransformation/CorotCrdTransfWarping3d.o \
+	$(FE)/coordTransformation/Corot3DBattini.o
 
 LAW_LIBS = $(FE)/system_of_eqn/linearSOE/sparseSYM/SymSparseLinSOE.o \
 	$(FE)/system_of_eqn/linearSOE/sparseSYM/SymSparseLinSolver.o \
@@ -432,7 +433,8 @@ RECORDER_LIBS = $(FE)/recorder/Recorder.o \
 	$(FE)/recorder/ElementRecorderRMS.o \
 	$(FE)/recorder/NodeRecorderRMS.o \
 	$(FE)/recorder/MPCORecorder.o \
-	$(FE)/recorder/VTK_Recorder.o
+	$(FE)/recorder/VTK_Recorder.o \
+	$(FE)/recorder/VTKHDF_Recorder.o
 
 
 DATABASE_LIBS = $(FE)/database/FileDatastore.o \
@@ -665,6 +667,7 @@ ELE_LIBS   =  $(FE)/element/Element.o \
 	$(FE)/element/mvlem/E_SFI_MVLEM_3D.o \
 	$(FE)/element/mvlem/E_SFI.o \
 	$(FE)/element/mefi/MEFI.o \
+	$(FE)/element/mefi/MEFI_3D.o \
 	$(FE)/element/UWelements/Quad4FiberOverlay.o \
 	$(FE)/element/UWelements/Brick8FiberOverlay.o \
 	$(FE)/element/UWelements/QuadBeamEmbedContact.o \
@@ -887,7 +890,6 @@ MATERIAL_LIBS   =  $(FE)/material/Material.o \
 	$(FE)/material/uniaxial/TDConcreteEXP.o \
 	$(FE)/material/uniaxial/TDConcreteMC10.o \
 	$(FE)/material/uniaxial/TDConcreteMC10NL.o \
-	$(FE)/material/uniaxial/CreepMaterial.o \
 	$(FE)/material/uniaxial/CreepShrinkageACI209.o \
 	$(FE)/material/uniaxial/DegradingPinchedBW.o \
 	$(FE)/material/uniaxial/HystereticPoly.o \
@@ -943,6 +945,8 @@ MATERIAL_LIBS   =  $(FE)/material/Material.o \
 	$(FE)/material/uniaxial/DuctileFracture.o \
 	$(FE)/material/uniaxial/QbSandCPT.o \
 	$(FE)/material/uniaxial/TzSandCPT.o \
+	$(FE)/material/uniaxial/FrictionSpringDamper.o \
+	$(FE)/material/uniaxial/GPCConcrete01.o \
 	$(FE)/material/nD/NDMaterial.o \
 	$(FE)/material/nD/PlaneStressLayeredMaterial.o \
 	$(FE)/material/nD/PlaneStressRebarMaterial.o \
@@ -964,6 +968,7 @@ MATERIAL_LIBS   =  $(FE)/material/Material.o \
 	$(FE)/material/nD/J2BeamFiber2d.o \
 	$(FE)/material/nD/J2BeamFiber3d.o \
 	$(FE)/material/nD/FSAM.o \
+	$(FE)/material/nD/FAM_CS.o \
 	$(FE)/material/nD/ConcreteMcftNonLinear5.o \
 	$(FE)/material/nD/ConcreteMcftNonLinear7.o \
 	$(FE)/material/nD/InitStressNDMaterial.o \
@@ -1271,6 +1276,18 @@ SequentialSysOfEqn_LIBS =	$(FE)/system_of_eqn/linearSOE/LinearSOE.o \
 	$(SUPER_LU_OBJ) \
 	$(FE)/system_of_eqn/linearSOE/umfGEN/UmfpackGenLinSOE.o \
 	$(FE)/system_of_eqn/linearSOE/umfGEN/UmfpackGenLinSolver.o \
+	$(FE)/system_of_eqn/linearSOE/sparsePython/SparsePythonCommon.o \
+	$(FE)/system_of_eqn/linearSOE/sparsePython/SparsePythonFactory.o \
+	$(FE)/system_of_eqn/linearSOE/sparsePython/SparsePythonCOOLinSOE.o \
+	$(FE)/system_of_eqn/linearSOE/sparsePython/SparsePythonCOOLinSolver.o \
+	$(FE)/system_of_eqn/linearSOE/sparsePython/SparsePythonCompressedLinSOE.o \
+	$(FE)/system_of_eqn/linearSOE/sparsePython/SparsePythonCompressedLinSolver.o \
+	$(FE)/system_of_eqn/eigenSOE/sparsePython/SparsePythonEigenCommon.o \
+	$(FE)/system_of_eqn/eigenSOE/sparsePython/SparsePythonEigenFactory.o \
+	$(FE)/system_of_eqn/eigenSOE/sparsePython/SparsePythonCOOEigenSOE.o \
+	$(FE)/system_of_eqn/eigenSOE/sparsePython/SparsePythonCOOEigenSolver.o \
+	$(FE)/system_of_eqn/eigenSOE/sparsePython/SparsePythonCompressedEigenSOE.o \
+	$(FE)/system_of_eqn/eigenSOE/sparsePython/SparsePythonCompressedEigenSolver.o \
 	$(FE)/system_of_eqn/eigenSOE/FullGenEigenSOE.o \
 	$(FE)/system_of_eqn/eigenSOE/FullGenEigenSolver.o \
 	$(FE)/system_of_eqn/eigenSOE/SymmGeneralizedEigenSOE.o \
@@ -1308,6 +1325,7 @@ DOMAIN_LIBS =  $(FE)/domain/component/DomainComponent.o \
 	$(FE)/domain/domain/single/SingleDomPC_Iter.o \
 	$(FE)/domain/domain/single/SingleDomAllSP_Iter.o \
 	$(FE)/domain/domain/single/SingleDomMP_Iter.o \
+	$(FE)/domain/domain/single/SingleDomEQ_Iter.o \
 	$(FE)/domain/domain/single/SingleDomParamIter.o \
 	$(FE)/domain/domain/partitioned/PartitionedDomain.o \
 	$(FE)/domain/domain/partitioned/PartitionedDomainEleIter.o \
@@ -1318,6 +1336,7 @@ DOMAIN_LIBS =  $(FE)/domain/component/DomainComponent.o \
 	$(FE)/domain/node/NodalLoad.o \
 	$(FE)/domain/constraints/SP_Constraint.o \
 	$(FE)/domain/constraints/MP_Constraint.o \
+	$(FE)/domain/constraints/EQ_Constraint.o \
 	$(FE)/domain/constraints/Pressure_Constraint.o \
 	$(FE)/domain/constraints/ImposedMotionSP.o \
 	$(FE)/domain/constraints/ImposedMotionSP1.o \
@@ -1475,6 +1494,8 @@ ANALYSIS_LIBS = $(FE)/analysis/analysis/Analysis.o \
 	$(FE)/analysis/integrator/CentralDifferenceNoDamping.o \
 	$(FE)/analysis/integrator/WilsonTheta.o \
 	$(FE)/analysis/integrator/ExplicitDifference.o \
+	$(FE)/analysis/integrator/ExplicitDifferenceStatic.o \
+	$(FE)/analysis/integrator/ExplicitBathe.o \
 	$(FE)/analysis/integrator/NewmarkExplicit.o \
 	$(FE)/analysis/integrator/NewmarkHSIncrReduct.o \
 	$(FE)/analysis/integrator/NewmarkHSIncrLimit.o \
@@ -1519,8 +1540,10 @@ ANALYSIS_LIBS = $(FE)/analysis/analysis/Analysis.o \
 	$(FE)/analysis/fe_ele/FE_Element.o \
 	$(FE)/analysis/fe_ele/penalty/PenaltySP_FE.o \
 	$(FE)/analysis/fe_ele/penalty/PenaltyMP_FE.o \
+	$(FE)/analysis/fe_ele/penalty/PenaltyEQ_FE.o \
 	$(FE)/analysis/fe_ele/lagrange/LagrangeSP_FE.o \
 	$(FE)/analysis/fe_ele/lagrange/LagrangeMP_FE.o \
+	$(FE)/analysis/fe_ele/lagrange/LagrangeEQ_FE.o \
 	$(FE)/analysis/fe_ele/transformation/TransformationFE.o
 
 
@@ -1578,7 +1601,6 @@ wipe: spotless
 	@$(CD) $(FE)/damping; $(MAKE) wipe;
 
 # DO NOT DELETE THIS LINE -- make depend depends on it.
-
 
 
 

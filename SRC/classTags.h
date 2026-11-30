@@ -52,6 +52,8 @@
 #define EigenSOE_TAGS_ArpackSOE 	5
 #define EigenSOE_TAGS_GeneralArpackSOE 	6
 #define EigenSOE_TAGS_SymmGeneralizedEigenSOE 	7
+#define EigenSOE_TAGS_SparsePythonCompressedEigenSOE 	8
+#define EigenSOE_TAGS_SparsePythonCOOEigenSOE 	9
 #define EigenSOLVER_TAGS_BandArpackSolver 	1
 #define EigenSOLVER_TAGS_SymArpackSolver 	2
 #define EigenSOLVER_TAGS_SymBandEigenSolver     3
@@ -59,6 +61,8 @@
 #define EigenSOLVER_TAGS_ArpackSolver  5
 #define EigenSOLVER_TAGS_GeneralArpackSolver  6
 #define EigenSOLVER_TAGS_SymmGeneralizedEigenSolver  7
+#define EigenSOLVER_TAGS_SparsePythonCompressedEigenSolver  8
+#define EigenSOLVER_TAGS_SparsePythonCOOEigenSolver  9
 
 #define EigenALGORITHM_TAGS_Frequency 1
 #define EigenALGORITHM_TAGS_Standard  2
@@ -243,6 +247,7 @@
 #define MAT_TAG_PlateBearingConnectionThermal 216
 #define MAT_TAG_ASD_SMA_3K                    217
 #define MAT_TAG_SteelFractureDI			218 // galvisf
+#define MAT_TAG_SteelFractureDI_Mod 2180
 #define MAT_TAG_Masonry 219
 #define MAT_TAG_Masonryt 220
 #define MAT_TAG_Trilinwp 221
@@ -255,13 +260,13 @@
 #define MAT_TAG_TDConcreteMC10NL 227
 #define MAT_TAG_CoulombDamperMaterial 228
 #define MAT_TAG_FlagShapeMaterial 229
-#define MAT_TAG_CreepMaterial 230
 #define MAT_TAG_ASDConcrete1DMaterial 231
 #define MAT_TAG_PipeMaterial 232
 #define MAT_TAG_TzSandCPT 233
 #define MAT_TAG_QbSandCPT 234
 #define MAT_TAG_ASDSteel1DMaterial 235
 #define MAT_TAG_CreepShrinkageACI209 236
+#define MAT_TAG_FrictionSpringDamper 237
 
 #define MAT_TAG_FedeasMaterial    1000
 #define MAT_TAG_FedeasBond1       1001
@@ -297,6 +302,8 @@
 
 #define MAT_TAG_ECC01 3010
 #define MAT_TAG_Concrete01WithSITC 3011
+
+#define MAT_TAG_GPCConcrete01   9001
 
 #define MAT_TAG_KikuchiAikenHDR 6102
 #define MAT_TAG_KikuchiAikenLRB 6105
@@ -566,6 +573,8 @@
 
 #define ND_TAG_InitStrainNDMaterial 7020 // Massimo Petracca ASDEA Software
 #define ND_TAG_ASDPlasticMaterial3D 10000 // For ASDPlasticity-class material
+
+#define ND_TAG_FAM_CS 40801 // Shaohui Zhang, Xiaodong Ji - Tsinghua University
 
 
 #define FIBER_TAG_Uniaxial2d	1
@@ -902,7 +911,7 @@
 #define ELE_TAG_Pipe                      269
 #define ELE_TAG_CurvedPipe                      270
 #define ELE_TAG_PML3DVISCOUS               271 // Amin Pakzad
-
+#define ELE_TAG_MEFI_3D        			  272 // C. N. Lopez
 
 #define FRN_TAG_Coulomb            1
 #define FRN_TAG_VelDependent       2
@@ -952,15 +961,18 @@
 
 #define CRDTR_TAG_LinearCrdTransf2d 1
 #define CRDTR_TAG_PDeltaCrdTransf2d 2
-#define CRDTR_TAG_ModerateDispCrdTransf2d 8
 #define CRDTR_TAG_CorotCrdTransf2d  3
-#define CRDTR_TAG_CorotCrdTransfWarping2d 31
 #define CRDTR_TAG_LinearCrdTransf3d 4
 #define CRDTR_TAG_PDeltaCrdTransf3d 5
-#define CRDTR_TAG_ModerateDispCrdTransf3d 9
 #define CRDTR_TAG_CorotCrdTransf3d  6
-#define CRDTR_TAG_CorotCrdTransfWarping3d  61
 #define CRDTR_TAG_LinearCrdTransf2dInt 7
+#define CRDTR_TAG_ModerateDispCrdTransf2d 8
+#define CRDTR_TAG_ModerateDispCrdTransf3d 9
+#define CRDTR_TAG_Corot3DBattini 10
+#define CRDTR_TAG_CorotCrdTransfWarping2d 31
+#define CRDTR_TAG_CorotCrdTransfWarping3d  61
+
+
 
 #define DMP_TAG_UniformDamping 1
 #define DMP_TAG_SecStifDamping 2
@@ -984,6 +996,7 @@
 #define CNSTRNT_TAG_MP_SimpleJoint2D    6
 #define CNSTRNT_TAG_MP_Joint3D          7
 #define CNSTRNT_TAG_Pressure_Constraint 8
+#define CNSTRNT_TAG_EQ_Constraint 	9
 
 
 #define MATRIX_TAG_Matrix 	1
@@ -1104,6 +1117,8 @@
 #define INTEGRATOR_TAGS_StagedLoadControl               58
 #define INTEGRATOR_TAGS_StagedNewmark                   59
 #define INTEGRATOR_TAGS_HarmonicSteadyState             60
+#define INTEGRATOR_TAGS_ExplicitBathe                   61
+#define INTEGRATOR_TAGS_ExplicitDifferenceStatic        62
 
 
 #define LinSOE_TAGS_FullGenLinSOE		1
@@ -1136,6 +1151,8 @@
 #define LinSOE_TAGS_PFEMCompressibleLinSOE 28
 #define LinSOE_TAGS_PFEMQuasiLinSOE 29
 #define LinSOE_TAGS_PFEMDiaLinSOE 30
+#define LinSOE_TAGS_SparsePythonCompressedLinSOE 100101
+#define LinSOE_TAGS_SparsePythonCOOLinSOE        100102
 #define LinSOE_TAGS_PARDISOGenLinSOE 99990
 
 
@@ -1172,6 +1189,8 @@
 #define SOLVER_TAGS_CuSP                                31
 #define SOLVER_TAGS_PFEMQuasiSolver                     32
 #define SOLVER_TAGS_PFEMDiaSolver                       33
+#define SOLVER_TAGS_SparsePythonCompressedLinSolver     100201
+#define SOLVER_TAGS_SparsePythonCOOLinSolver            100202
 
 #define RECORDER_TAGS_ElementRecorder		1
 #define RECORDER_TAGS_NodeRecorder		2

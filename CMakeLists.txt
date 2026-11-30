@@ -51,21 +51,44 @@ find_package(MPI)
 
 
 if ("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
- MESSAGE("COMPILER: Clang")
+ MESSAGE("STATUS" "COMPILER: Clang (macOS Configuration)")
+
+ set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0")
+ set(BUILD_SHARED_LIBS OFF)
+
+ # 1. Ask gfortran for the absolute path to the static (.a) files
+ execute_process(COMMAND gfortran --print-file-name=libgfortran.a OUTPUT_VARIABLE GF_STATIC OUTPUT_STRIP_TRAILING_WHITESPACE)
+ execute_process(COMMAND gfortran --print-file-name=libquadmath.a OUTPUT_VARIABLE QM_STATIC OUTPUT_STRIP_TRAILING_WHITESPACE)
+ execute_process(COMMAND gfortran --print-file-name=libgcc.a OUTPUT_VARIABLE GCC_STATIC OUTPUT_STRIP_TRAILING_WHITESPACE)
+
+ # 2. CLEAR THE IMPLICIT DYNAMIC FLAGS
+ # This prevents CMake from adding '-lgfortran -lquadmath' to the end of the command
+ set(CMAKE_Fortran_IMPLICIT_LINK_LIBRARIES "")
+
+ # 3. Force the linker to use these specific archive files
+ # link_libraries applies to all targets created after this line
+ link_libraries("${GF_STATIC}" "${QM_STATIC}" "${GCC_STATIC}")
+    
+ # Optional: ensure we search for static libs first for other dependencies
+ set(CMAKE_FIND_LIBRARY_SUFFIXES ".a;.dylib")
  # set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
  set(BUILD_SHARED_LIBS OFF)
  # set(CMAKE_EXE_LINKER_FLAGS "-static")
+
 elseif ("${CMAKE_CXX_COMPILER_ID}" MATCHES "GNU")
- set(CMAKE_FIND_LIBRARY_SUFFIXES ".so")
+
+ # set(CMAKE_FIND_LIBRARY_SUFFIXES ".so")
  set(BUILD_SHARED_LIBS OFF)
  # set(CMAKE_EXE_LINKER_FLAGS "-static")
  add_compile_options(-fPIC)
  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
  set(CMAKE_EXE_LINKER_FLAGS "-static-libgcc -static-libstdc++")
  MESSAGE("COMPILER: GNU")
+
 elseif ("${CMAKE_CXX_COMPILER_ID}" MATCHES "Intel")
  MESSAGE("COMPILER: Intel")
  add_compile_options(-fPIC)
+
 elseif ("${CMAKE_CXX_COMPILER_ID}" MATCHES "MSVC")
  MESSAGE("COMPILER: MSVC")
  set(CMAKE_FIND_LIBRARY_SUFFIXES ".lib")
@@ -89,39 +112,105 @@ add_library(OPS_OS_Specific_libs INTERFACE)
 
 MESSAGE("${CMAKE_BINARY_DIR}")
 
-if(EXISTS "${CMAKE_BINARY_DIR}/conanbuildinfo.cmake")
 
-   MESSAGE("USING CONAN")
-   include("${CMAKE_BINARY_DIR}/conanbuildinfo.cmake")
-   conan_basic_setup()
-   set (Eigen3_FOUND TRUE)
-   set (HDF5_FOUND TRUE)
-   set (HDF5_LIBRARIES ${CONAN_LIBS_HDF5} ${CONAN_LIBS_ZLIB})
-   set (HDF5_VERSION "1.12.0")
-   set(USING_CONAN TRUE)
-   set(CMAKE_MODULE_PATH ${CMAKE_BINARY_DIR} ${CMAKE_MODULE_PATH})
-   set(CMAKE_PREFIX_PATH ${CMAKE_BINARY_DIR} ${CMAKE_PREFIX_PATH})
-   set(TCL_LIBRARIES ${TCL_LIBRARY})
-   include_directories(${TCL_INCLUDE_PATH})
-
+if(CONAN_EXPORTED)
+    message(STATUS "USING CONAN (via Transparent Integration)")
+    set(USING_CONAN TRUE)
 else()
-
-  MESSAGE("NOT USING CONAN")
-  include(OpenSeesFunctions)
-  set(NOT_USING_CONAN TRUE)
-  set (CONAN_LIBS )
-  find_package(ZLIB REQUIRED)
-  find_package(libaec REQUIRED)
-  find_package(HDF5 REQUIRED)
-  find_package(TCL REQUIRED)
-  find_package(Eigen3 REQUIRED)
-  include_directories(${TCL_INCLUDE_DIR})
-  set(TCL_INCLUDE_PATH ${TCL_INCLUDE_DIR})
-  set(TCL_LIBRARY ${TCL_LIBRARIES})
-
+    message(STATUS "NOT USING CONAN (System Search)")
+    include(OpenSeesFunctions) # Your custom logic
 endif()
 
+find_package(ZLIB REQUIRED)
+find_package(HDF5 REQUIRED)
+find_package(TCL REQUIRED)
+
+if(TARGET tcl::tcl)
+	  
+    message(STATUS "Found tcl::tcl target")
+    include_directories(${TCL_INCLUDE_DIR})
+    if (TCL_INCLUDE_DIR)
+        find_file(TCL_INIT_FILE init.tcl
+    	    PATHS 
+            "${TCL_INCLUDE_DIR}/../lib"
+            "${TCL_INCLUDE_DIR}/../lib/tcl8.6"
+            NO_DEFAULT_PATH
+    	)
+     endif()
+
+    if(TCL_INIT_FILE)
+        message(STATUS "Confirmed TCL_INIT_FILE at: ${TCL_INIT_FILE}")
+    else()
+        message(WARNING "init.tcl not found automatically. Check your Tcl installation structure.")
+    endif()
+
+  else()
+  
+    # This is where Stampede3 usually lands. 
+    # We manually create the lowercase target so the linker is happy.
+    if(TCL_FOUND AND NOT TARGET tcl::tcl)
+        add_library(tcl::tcl UNKNOWN IMPORTED)
+        set_target_properties(tcl::tcl PROPERTIES
+            IMPORTED_LOCATION "${TCL_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${TCL_INCLUDE_PATH}"
+        )
+    endif()
+
+    set(TCL_LIBRARIES tcl::tcl)
+    include_directories(${TCL_INCLUDE_PATH})
+    
+    # Use the actual library path found to find init.tcl
+    get_filename_component(TCL_LIB_DIR "${TCL_LIBRARY}" DIRECTORY)
+    get_filename_component(TCL_INIT_FILE "${TCL_LIB_DIR}/tcl8.6/init.tcl" ABSOLUTE)
+
+    message(STATUS "2 TCL_INIT_FILE at ${TCL_INIT_FILE}")
+endif()
+
+message(STATUS "3 TCL_INIT_FILE at ${TCL_INIT_FILE}")
+
+
+find_package(Eigen3 REQUIRED)
+
+if(TARGET Eigen3::Eigen)
+    # This pulls the include directory directly from the target object
+    get_target_property(EIGEN_INC Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
+    include_directories(${EIGEN_INC})
+endif()
+ 
+#if(Eigen3_FOUND)
+#$   message(STATUS "OPS >>> FOUND EIGEN at ${Eigen3_INCLUDE_DIR}")  
+#   include_directories(${Eigen3_INCLUDE_DIR})
+#   add_compile_definitions(_EIGEN3)
+#else()
+#   message(STATUS "OPS >>> Could not find Eigen3")
+#endif()
+
+
+#
+# add git log tag
+#
+
+find_package(Git QUIET)
+
+if(GIT_FOUND)
+    execute_process(
+        COMMAND ${GIT_EXECUTABLE} log -1 --format=%H
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        OUTPUT_VARIABLE GIT_VERSION
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+else()
+    set(GIT_VERSION "unknown")
+endif()
+
+# Pass this to your code as a preprocessor definition
+add_definitions(-DOPENSEES_VERSION="${GIT_VERSION}")
+
+
+#
 # define user-selectable options for end target
+#
+
 set_property(CACHE OPS_FINAL_TARGET PROPERTY STRINGS
     G3 OpenSees OpenSeesMP OpenSeesSP OpenSeesPy)
 
@@ -309,6 +398,12 @@ else()
    set (PYTHON_FOUND TRUE CACHE BOOL "providing own python lib")
 endif()
 
+# OpenSeesPy reliability: functionEvaluator Python, PythonRV 
+if(Python_FOUND)
+  add_compile_definitions(_PYTHON3)
+  include_directories(${Python_INCLUDE_DIRS})
+endif()
+
 
 find_package(MPI)
 find_package(MKL)
@@ -340,7 +435,19 @@ endif()
 if(MPI_FOUND)
   message(STATUS "MPI was found.")
   message(STATUS "MPI was found .. path added ${MPI_C_INCLUDE_DIRS} ${MPI_FOUND}")
-  include_directories(SYSTEM ${MPI_C_INCLUDE_DIRS})
+  if(WIN32)
+    set(_mpi_incdirs "")
+    foreach(_d ${MPI_C_INCLUDE_DIRS})
+      string(REPLACE "Program Files (x86)" "PROGRA~2" _d "${_d}")
+      string(REPLACE "Program Files" "PROGRA~1" _d "${_d}")
+      list(APPEND _mpi_incdirs "${_d}")
+    endforeach()
+    include_directories(SYSTEM ${_mpi_incdirs})
+    unset(_mpi_incdirs)
+    unset(_d)
+  else()
+    include_directories(SYSTEM ${MPI_C_INCLUDE_DIRS})
+  endif()
   #add_subdirectory("${PROJECT_SOURCE_DIR}/OTHER/MUMPS_5.4.1")
   #if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
   if (NOT DEFINED MUMPS_DIR)
@@ -359,7 +466,7 @@ if(MPI_FOUND)
   else()
      set (MUMPS_FLAG -D_MUMPS)
      if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-       set (MUMPS_LIBRARIES "${MUMPS_DIR}/dmumps;${MUMPS_DIR}/mumps_common;${MUMPS_DIR}/pord")
+       set (MUMPS_LIBRARIES "${MUMPS_DIR}/dmumps.lib;${MUMPS_DIR}/mumps_common.lib;${MUMPS_DIR}/pord.lib")
      else()
        set (MUMPS_LIBRARIES "${MUMPS_DIR}/libdmumps.a;${MUMPS_DIR}/libmumps_common.a;${MUMPS_DIR}/libpord.a")
      endif()
@@ -370,6 +477,14 @@ if(MPI_FOUND)
   add_subdirectory("${PROJECT_SOURCE_DIR}/OTHER/METIS")
 else()
   message(STATUS "MPI was NOT found.")
+endif()
+
+# OpenSeesSP & OpenSeesMP need MPI and a MUMPS install (-DMUMPS_DIR=)
+if(MPI_FOUND AND DEFINED MUMPS_DIR)
+  set(OPS_BUILD_PARALLEL TRUE)
+else()
+  set(OPS_BUILD_PARALLEL FALSE)
+  message(STATUS "MPI or MUMPS_DIR missing .. OpenSeesSP and OpenSeesMP will not be built")
 endif()
 
 
@@ -387,7 +502,9 @@ if(MKL_FOUND)
       message(FATAL_ERROR "MKL libraries not found in expected locations")
     endif()
 
-    set (SCALAPACK_LIBRARIES "${MKL_LPATH}/mkl_scalapack_ilp64.lib;${MKL_LPATH}/mkl_intel_ilp64.lib;${MKL_LPATH}/mkl_sequential.lib;${MKL_LPATH}/mkl_core.lib;${MKL_LPATH}/mkl_blacs_intelmpi_ilp64.lib")
+    # lp64 (32-bit ints) to match MKL_INTERFACE_FULL=intel_lp64 and a default MUMPS build;
+    # ilp64 here makes MUMPS's BLAS/ScaLAPACK calls read garbage arguments and crash
+    set (SCALAPACK_LIBRARIES "${MKL_LPATH}/mkl_scalapack_lp64.lib;${MKL_LPATH}/mkl_intel_lp64.lib;${MKL_LPATH}/mkl_sequential.lib;${MKL_LPATH}/mkl_core.lib;${MKL_LPATH}/mkl_blacs_intelmpi_lp64.lib")
   endif()
 
 else()
@@ -438,6 +555,7 @@ add_library(OPS_Utilities          OBJECT)
 add_library(OPS_ModelBuilder       OBJECT)
 add_library(OPS_Domain             OBJECT)
 add_library(OPS_SysOfEqn           OBJECT)
+add_library(OPS_SysOfEqnPython     OBJECT)
 #add_library(OPS_SysOfEqnSP        OBJECT)
 add_library(OPS_Analysis           OBJECT)
 add_library(OPS_ConvergenceTest    OBJECT)
@@ -510,6 +628,11 @@ target_link_libraries(G3
 
 add_library(OpenSeesLIB  EXCLUDE_FROM_ALL)
 
+#
+# For UMFPACK long int DLONG version -- Gustavo, Michael
+#
+target_compile_definitions(OpenSeesLIB PUBLIC _UMFPACK_DLONG)
+
 target_link_libraries(OpenSeesLIB
     ${OPS_Extension_List}
     OPS_Actor
@@ -565,22 +688,35 @@ add_executable(OpenSees EXCLUDE_FROM_ALL
   ${OPS_SRC_DIR}/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
 )
 
-if(NOT EXISTS "${CMAKE_BINARY_DIR}/conanbuildinfo.cmake")
-  target_include_directories(OpenSees PUBLIC ${TCL_INCLUDE_PATH})
+if(TARGET TCL::TCL)
+    # --- CONAN 2 LOGIC ---
+    message(STATUS "Conan TCL found at: ${tcl_PACKAGE_FOLDER}")
+    
+    # In Conan 2, the library files are typically in the 'lib' subfolder of the package
+    set(CONAN_TCL_LIB_DIR "${tcl_PACKAGE_FOLDER}/lib")
 
-  FILE(COPY ${CONAN_LIB_DIRS_TCL}/tcl8.6
-       DESTINATION ${PROJECT_BINARY_DIR}/lib/tcl8.6
-       FILES_MATCHING PATTERN .tcl)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib/tcl8.6)
+    
+    add_custom_command(
+        TARGET OpenSees POST_BUILD
+        COMMENT "Copying init.tcl from Conan TCL to binary directory"
+        COMMAND ${CMAKE_COMMAND} -E copy
+        "${CONAN_TCL_LIB_DIR}/tcl8.6/init.tcl"
+        "${CMAKE_CURRENT_BINARY_DIR}/lib/tcl8.6"
+    )
+    
+    # Note: You don't usually need target_include_directories here 
+    # because target_link_libraries(OpenSees PRIVATE TCL::TCL) handles it.
 
-else ()
-     FILE(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib/tcl8.6)
-     add_custom_command(
-       TARGET OpenSees POST_BUILD
-       COMMENT("Copying init.tcl to ${CMAKE_CURRENT_BINARY_DIR}")
-       COMMAND ${CMAKE_COMMAND} -E copy
-       ${CONAN_LIB_DIRS_TCL}/tcl8.6/init.tcl
-       ${CMAKE_CURRENT_BINARY_DIR}/lib/tcl8.6
-     )
+else()
+    # --- SYSTEM / NON-CONAN LOGIC ---
+    message(STATUS "Using System TCL")
+    
+    target_include_directories(OpenSees PUBLIC ${TCL_INCLUDE_PATH})
+
+    file(COPY ${TCL_INCLUDE_PATH}/../lib/tcl8.6  # Adjust path based on your system layout
+         DESTINATION ${PROJECT_BINARY_DIR}/lib/tcl8.6
+         FILES_MATCHING PATTERN "*.tcl")
 endif()
 
 
@@ -593,9 +729,17 @@ target_link_libraries(OpenSees
   OPS_Numerics
   OPS_Recorder
   ${CMAKE_DL_LIBS}
-  ${HDF5_LIBRARIES}
-  ${CONAN_LIBS}
+  HDF5::HDF5
+  tcl::tcl
+  ZLIB::ZLIB
+  Eigen3::Eigen
 )
+
+# OPS_INTERPRETER may reference PythonEvaluator when _PYTHON3 is set; that object
+# is only linked into OpenSeesPy (macOS extension modules resolve at load time).
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND Python_FOUND)
+  set_target_properties(OpenSees PROPERTIES LINK_FLAGS "-undefined dynamic_lookup")
+endif()
 
 
 #
@@ -603,7 +747,7 @@ target_link_libraries(OpenSees
 #
 
 
-if(MPI_FOUND)
+if(OPS_BUILD_PARALLEL)
 
     add_executable(OpenSeesSP EXCLUDE_FROM_ALL
       ${OPS_SRC_DIR}/tcl/mpiMain.cpp
@@ -650,8 +794,10 @@ if(MPI_FOUND)
        OPS_Numerics
        ${MUMPS_LIBRARIES}
        ${CMAKE_DL_LIBS}
-       ${HDF5_LIBRARIES}
-       ${CONAN_LIBS}
+       HDF5::HDF5
+       tcl::tcl
+       ZLIB::ZLIB
+       Eigen3::Eigen
        ${MPI_CXX_LIBRARIES}
        ${SCALAPACK_LIBRARIES}
        ${MPI_Fortran_LIBRARIES}
@@ -665,7 +811,7 @@ endif()
 # OpenSeesMP Tcl MPI Interpreter
 #
 
-if(MPI_FOUND)
+if(OPS_BUILD_PARALLEL)
 
     add_executable(OpenSeesMP EXCLUDE_FROM_ALL
       ${OPS_SRC_DIR}/tcl/mpiParameterMain.cpp
@@ -690,9 +836,6 @@ if(MPI_FOUND)
 
     target_compile_options(OpenSeesMP PRIVATE ${MPI_CXX_COMPILE_FLAGS})
 
-    if (NOT DEFINED MUMPS_DIR)
-        add_dependencies(OpenSeesMP mumps)
-    endif()
 
     if (DEFINED OPENMPI)
         target_compile_definitions(OpenSeesMP
@@ -713,8 +856,10 @@ if(MPI_FOUND)
        OPS_Numerics
        ${MUMPS_LIBRARIES}
        ${CMAKE_DL_LIBS}
-       ${HDF5_LIBRARIES}
-       ${CONAN_LIBS}
+       HDF5::HDF5
+       tcl::tcl	
+       ZLIB::ZLIB		
+       Eigen3::Eigen
        ${MPI_CXX_LIBRARIES}
        ${SCALAPACK_LIBRARIES}
        ${MPI_Fortran_LIBRARIES}
@@ -739,11 +884,13 @@ target_include_directories(OpenSeesPy PUBLIC ${Python_INCLUDE_DIRS})
 
 target_link_libraries(OpenSeesPy
    OpenSeesLIB
+   OPS_SysOfEqnPython   
    OPS_Reliability
    OPS_Recorder
    OPS_Numerics
-   ${HDF5_LIBRARIES}
-   ${CONAN_LIBS}
+   HDF5::HDF5	
+   ZLIB::ZLIB	
+   Eigen3::Eigen	
    ${Python_LIBRARIES}
 )
 
@@ -753,14 +900,38 @@ target_link_libraries(OpenSeesPy
 #
 
 install (TARGETS OpenSees DESTINATION bin)
-set (TCL_INIT_FILE "${TCL_INCLUDE_PATH}/../lib/tcl8.6/init.tcl")
-install(FILES ${TCL_INIT_FILE} DESTINATION lib/tcl8.6)
+if (TCL_INIT_FILE)
+   install(FILES "${TCL_INIT_FILE}"
+       DESTINATION library
+   )
+endif()
+
+# python module must be named opensees.pyd on Windows, opensees.so elsewhere
+if (WIN32)
+  set(OPS_PYTHON_MODULE_NAME opensees.pyd)
+else()
+  set(OPS_PYTHON_MODULE_NAME opensees.so)
+endif()
+install(PROGRAMS $<TARGET_FILE:OpenSeesPy>
+        DESTINATION bin
+        RENAME ${OPS_PYTHON_MODULE_NAME})
+
+if (OPS_BUILD_PARALLEL)
+    install(TARGETS OpenSeesSP DESTINATION bin OPTIONAL)
+    install(TARGETS OpenSeesMP DESTINATION bin OPTIONAL)
+endif()
+
 
 # Set selected executable to be built by default
 set_target_properties(${OPS_FINAL_TARGET} PROPERTIES EXCLUDE_FROM_ALL OFF)
 
 # Add sources to targets
 add_subdirectory(${OPS_SRC_DIR})
+
+include(CTest)
+if(BUILD_TESTING)
+  add_subdirectory(${PROJECT_SOURCE_DIR}/tests)
+endif()
 
 
 

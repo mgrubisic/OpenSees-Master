@@ -107,6 +107,7 @@ void* OPS_SFI_MVLEM_3D();
 void* OPS_E_SFI_MVLEM_3D();
 void* OPS_E_SFI();
 void* OPS_MEFI();
+void* OPS_MEFI_3D();
 void* OPS_MultiFP2d();
 void* OPS_ShellMITC4();
 void* OPS_ShellMITC9();
@@ -148,7 +149,7 @@ void* OPS_PFEMElement2DCompressible(const ID& info);
 void* OPS_PFEMElement2Dmini(const ID& info);
 void* OPS_fElmt02();
 void* OPS_ElasticBeam2d(const ID& info);
-void* OPS_ElasticBeam3d();
+void* OPS_ElasticBeam3d(const ID& info);
 void* OPS_ElasticBeamWarping3d();
 void* OPS_DispBeamColumn2dInt();
 void* OPS_ForceBeamColumn2d(const ID& info);
@@ -238,6 +239,7 @@ void* OPS_KikuchiBearing();
 void* OPS_YamamotoBiaxialHDR();
 void* OPS_FourNodeTetrahedron();
 void* OPS_TenNodeTetrahedron();
+void* OPS_TenNodeTetrahedronStd();
 void* OPS_CatenaryCableElement();
 void *OPS_ASDEmbeddedNodeElement(void);
 void* OPS_GradientInelasticBeamColumn2d();
@@ -347,13 +349,24 @@ namespace {
     static void* OPS_ElasticBeam()
     {
 	int ndm = OPS_GetNDM();
+	ID info;
 	if(ndm == 2) {
-	    ID info;
 	    return OPS_ElasticBeam2d(info);
 	} else {
-	    return OPS_ElasticBeam3d();
+	    return OPS_ElasticBeam3d(info);
 	}
     }
+
+    static void* OPS_ModElasticBeam()
+    {
+	int ndm = OPS_GetNDM();
+	if(ndm == 2) {
+	    ID info;
+	    return OPS_ModElasticBeam2d();
+	} else {
+	    return OPS_ModElasticBeam3d();
+	}
+    }  
 
     static void* OPS_MVLEM2d3d()
     {
@@ -702,6 +715,8 @@ namespace {
 	functionMap.insert(std::make_pair("componentElement2d", &OPS_ComponentElement));
 	functionMap.insert(std::make_pair("componentElement", &OPS_ComponentElement));	
 	functionMap.insert(std::make_pair("zeroLengthImpact3D", &OPS_ZeroLengthImpact3D));
+	functionMap.insert(std::make_pair("ModElasticBeam", &OPS_ModElasticBeam));
+	functionMap.insert(std::make_pair("modElasticBeam", &OPS_ModElasticBeam));
 	functionMap.insert(std::make_pair("ModElasticBeam2d", &OPS_ModElasticBeam2d));
 	functionMap.insert(std::make_pair("modElasticBeam2d", &OPS_ModElasticBeam2d));
 	functionMap.insert(std::make_pair("ModElasticBeam3d", &OPS_ModElasticBeam3d));
@@ -737,6 +752,7 @@ namespace {
 	functionMap.insert(std::make_pair("E_SFI_MVLEM", &OPS_E_SFI_MVLEM2d3d));  
 	functionMap.insert(std::make_pair("E_SFI_MVLEM_3D", &OPS_E_SFI_MVLEM2d3d));
 	functionMap.insert(std::make_pair("MEFI", &OPS_MEFI));	
+	functionMap.insert(std::make_pair("MEFI_3D", &OPS_MEFI));
 	functionMap.insert(std::make_pair("MasonPan12", &OPS_MasonPan12));
 	functionMap.insert(std::make_pair("MasonPan3D", &OPS_MasonPan3D));
 	functionMap.insert(std::make_pair("BeamGT", &OPS_BeamGT));		
@@ -801,6 +817,7 @@ namespace {
 	functionMap.insert(std::make_pair("zeroLengthND", &OPS_ZeroLengthND));
 	functionMap.insert(std::make_pair("FourNodeTetrahedron", &OPS_FourNodeTetrahedron));
 	functionMap.insert(std::make_pair("TenNodeTetrahedron", &OPS_TenNodeTetrahedron));
+	functionMap.insert(std::make_pair("TenNodeTetrahedronStd", &OPS_TenNodeTetrahedronStd));
 	functionMap.insert(std::make_pair("CatenaryCable", &OPS_CatenaryCableElement));
 	functionMap.insert(std::make_pair("ASDEmbeddedNodeElement", &OPS_ASDEmbeddedNodeElement));
 	functionMap.insert(std::make_pair("gradientInelasticBeamColumn", &OPS_GradientInelasticBeamColumn));
@@ -1062,6 +1079,11 @@ int OPS_doBlock2D()
 	    opserr<<"WARNING failed to get node tag\n";
 	    return -1;
 	}
+	// fmk - check the block point tag, as in block3D; haveNode(tag-1) was written out of bounds
+	if (tag < 1 || tag > 9) {
+	    opserr << "WARNING block2D - invalid block point tag " << tag << ", must be 1 through 9\n";
+	    return -1;
+	}
 	haveNode(tag-1) = tag;
 
 	Vector crds(ndm);
@@ -1112,7 +1134,9 @@ int OPS_doBlock2D()
     // create the elements: numX*numY elements to be created if 4 node elements
     //                      numX/2 * numY /2 nodes to be created if 9 node elements
     int eleID = idata[3];
-    if (numnodes == 9) {
+    // fmk - was (numnodes == 9), the number of block coordinate points given, which halved
+    //   numX and numY whenever all 9 block points were given for a curved block
+    if (numEleNodes == 9) {
 	idata[0] /= 2;
 	idata[1] /= 2;
     }
