@@ -6,10 +6,10 @@ Datoteka workflowa: `.github/workflows/build_test.yml` (postoji samo u ovom fork
 
 | Stavka | Vrijednost |
 |---|---|
-| Commit u forku | `891e857` |
+| Commit u forku (workflow) | `365df6a` |
 | Zadnji commit iz OpenSees/OpenSees | `c5a200a4` |
-| Uspješno pokretanje | https://github.com/mgrubisic/OpenSees-Master/actions/runs/46606999674 |
-| Python | 3.11.9 (modul radi samo s Pythonom 3.11) |
+| Uspješno pokretanje | https://github.com/mgrubisic/OpenSees-Master/actions/runs/46611133436 |
+| Python (provjereno) | 3.12.10, 3.13.17, 3.14.10, 3.15.2 |
 | MUMPS | nije fiksiran; HEAD pri pisanju bilješki: `ec5f340` |
 
 ## Izvorna pogreška
@@ -39,7 +39,8 @@ Instalacija Intelovih alata automatski prihvaća Intelovu licencu (`--eula=accep
 - `CMakeLists.txt` ne zadaje verziju Pythona, pa workflow zadaje `Python_EXECUTABLE` i `Python3_EXECUTABLE`.
 - Korak provjere traži odgovarajući `python3XX.dll`, uvozi modul i pokreće testni primjer.
 - Free-threaded izdanja (npr. 3.15t) nisu obuhvaćena.
-- Polazno stanje u prvoj tablici odnosi se na prethodni workflow s jednom verzijom (3.11). Matricu treba potvrditi pokretanjem i zatim ažurirati tablicu.
+- Pokretanje #4 (1. 12. 2026.) prošlo je za sve četiri verzije, za svaku s uvozom modula i primjerom `example_variable_analysis.py`. Testovi iz mape `tests/` nisu pokretani.
+- Prethodni workflow s jednom verzijom (3.11.9, commit `891e857`) također je prošao: https://github.com/mgrubisic/OpenSees-Master/actions/runs/46606999674
 
 ## Sinkronizacija s izvornim repozitorijem
 
