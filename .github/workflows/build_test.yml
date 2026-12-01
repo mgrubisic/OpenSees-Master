@@ -85,3 +85,32 @@ jobs:
         path: |
           build/Release/opensees.pyd
           build/Release/libiomp5md.dll
+
+  release:
+    name: objava u Releases
+    needs: build  # pokreće se samo ako prođu sve verzije
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: openseespy-windows-py*
+        path: dist
+
+    - name: Pakiranje i objava
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: openseespy-win-${{ github.run_number }}-${{ github.run_attempt }}
+      run: |
+        for dir in dist/openseespy-windows-py*; do
+          cp COPYRIGHT "$dir/"
+          zip -j -q "$(basename "$dir").zip" "$dir"/*
+        done
+        gh release create "$TAG" openseespy-windows-py*.zip \
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+          --title "OpenSeesPy za Windows (build #${GITHUB_RUN_NUMBER})" \
+          --notes "Odaberite ZIP prema verziji Pythona. Commit: ${GITHUB_SHA}"
