@@ -1,11 +1,17 @@
 name: Build OpenSeesPy Windows
+# Odluke i održavanje: .github/BUILD_WINDOWS_NOTES.md
 
 on:
   workflow_dispatch:  # ručno pokretanje
 
 jobs:
   build:
+    name: build (Python ${{ matrix.python-version }})
     runs-on: windows-2022
+    strategy:
+      fail-fast: false  # pad jedne verzije ne prekida ostale
+      matrix:
+        python-version: ['3.12', '3.13', '3.14', '3.15']
 
     steps:
     - uses: actions/checkout@v4
@@ -28,9 +34,10 @@ jobs:
         ./install_fortran.bat $env:WINDOWS_HPCKIT_URL $env:WINDOWS_HPCKIT_COMPONENTS
 
     - name: Setup Python
+      id: python
       uses: actions/setup-python@v5
       with:
-        python-version: '3.11'
+        python-version: ${{ matrix.python-version }}
 
     - name: Install conan
       run: |
@@ -53,7 +60,7 @@ jobs:
         set CMAKE_POLICY_VERSION_MINIMUM=3.5
         conan install . -s arch=x86_64 -s compiler.runtime=static --build=missing -c tools.cmake.cmaketoolchain:generator=Ninja
         call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat" intel64 mod
-        cmake.exe -S . -B build/Release -G "Ninja" -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded" -DCMAKE_Fortran_COMPILER="ifx" -DBLA_STATIC=ON -DMKL_LINK=static -DMKL_INTERFACE_FULL=intel_lp64 -DMUMPS_DIR="..\..\mumps\build" -DCMAKE_EXE_LINKER_FLAGS="/FORCE:MULTIPLE" -DCMAKE_SHARED_LINKER_FLAGS="/FORCE:MULTIPLE" -DCMAKE_NINJA_FORCE_RESPONSE_FILE=ON
+        cmake.exe -S . -B build/Release -G "Ninja" -DPython_EXECUTABLE:FILEPATH="${{ steps.python.outputs.python-path }}" -DPython3_EXECUTABLE:FILEPATH="${{ steps.python.outputs.python-path }}" -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded" -DCMAKE_Fortran_COMPILER="ifx" -DBLA_STATIC=ON -DMKL_LINK=static -DMKL_INTERFACE_FULL=intel_lp64 -DMUMPS_DIR="..\..\mumps\build" -DCMAKE_EXE_LINKER_FLAGS="/FORCE:MULTIPLE" -DCMAKE_SHARED_LINKER_FLAGS="/FORCE:MULTIPLE" -DCMAKE_NINJA_FORCE_RESPONSE_FILE=ON
         cd build/Release
         cmake --build . --config Release --target OpenSeesPy -j8
 
@@ -63,12 +70,18 @@ jobs:
         mv ./build/Release/OpenSeesPy.dll ./build/Release/opensees.pyd
         cp "C:\Program Files (x86)\Intel\oneAPI\compiler\2024.1\bin\libiomp5md.dll" ./build/Release/
         $env:PYTHONPATH = "./build/Release/"
+        $dll = python -c "import sys; print(f'python{sys.version_info[0]}{sys.version_info[1]}.dll')"
+        $deps = dumpbin /dependents ./build/Release/opensees.pyd
+        if (-not ($deps | Select-String -SimpleMatch $dll)) { throw "opensees.pyd nije povezan s $dll" }
+        python -c "import sys, opensees; print(sys.version); print(opensees.__file__)"
+        if ($LASTEXITCODE -ne 0) { throw "Uvoz modula opensees nije uspio" }
         python ./EXAMPLES/ExamplePython/example_variable_analysis.py
 
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
-        name: openseespy-windows
+        name: openseespy-windows-py${{ matrix.python-version }}
+        if-no-files-found: error
         path: |
           build/Release/opensees.pyd
           build/Release/libiomp5md.dll
