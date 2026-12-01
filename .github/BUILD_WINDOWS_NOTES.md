@@ -42,6 +42,17 @@ Instalacija Intelovih alata automatski prihvaća Intelovu licencu (`--eula=accep
 - Pokretanje #4 (1. 12. 2026.) prošlo je za sve četiri verzije, za svaku s uvozom modula i primjerom `example_variable_analysis.py`. Testovi iz mape `tests/` nisu pokretani.
 - Prethodni workflow s jednom verzijom (3.11.9, commit `891e857`) također je prošao: https://github.com/mgrubisic/OpenSees-Master/actions/runs/46606999674
 
+## Trajna objava (GitHub Releases)
+
+- Artefakti iz Actions brišu se nakon isteka roka čuvanja (zadano 90 dana). Trajne datoteke nalaze se na https://github.com/mgrubisic/OpenSees-Master/releases
+- Posao `release` pokreće se samo ako prođu sve verzije Pythona. Svako uspješno pokretanje javno objavljuje novo izdanje s oznakom `openseespy-win-<broj pokretanja>-<pokušaj>`.
+- Svaki `openseespy-windows-py<verzija>.zip` sadrži `opensees.pyd`, `libiomp5md.dll` i `COPYRIGHT`.
+- Stalna poveznica na zadnje izdanje (primjer za 3.12): https://github.com/mgrubisic/OpenSees-Master/releases/latest/download/openseespy-windows-py3.12.zip
+- Binarne datoteke ne spremaju se u povijest Gita.
+- Samo posao `release` ima dozvolu `contents: write`.
+- Prije distribucije provjeriti uvjete iz datoteke `COPYRIGHT` i Intelove uvjete za `libiomp5md.dll` i MKL.
+- Ako padne samo posao `release`, provjeriti dozvole za `GITHUB_TOKEN` i zapisnik naredbe `gh release create`.
+
 ## Sinkronizacija s izvornim repozitorijem
 
 1. **Sync fork → Update branch.** Nikada ne birati **Discard commits**: briše vlastite commitove, uključujući ovaj popravak.
