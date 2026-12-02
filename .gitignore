@@ -92,3 +92,8 @@ bin
 __pycache__
 *.dat
 CMakeUserPresets.json
+# openseespy-grit (pkg/): datoteke koje stvara izrada wheela
+pkg/COPYRIGHT
+pkg/build/
+pkg/*.egg-info/
+pkg/openseespy/_build_info.py

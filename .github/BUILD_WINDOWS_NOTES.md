@@ -92,3 +92,5 @@ Pravilo: ako upstream popravi ili nadogradi Windows posao u `build_cmake.yml`, p
 - Na TestPyPI je potreban (pending) publisher: projekt `openseespy-grit`, vlasnik `mgrubisic`, repozitorij `OpenSees-Master`, workflow `build_test.yml`, okruženje `testpypi`.
 - Ista verzija ne može se ponovno učitati na TestPyPI; za novu objavu povećati `version` u `pkg/pyproject.toml` i `__version__` u `pkg/openseespy/__init__.py`.
 - Oznaku ne stavljati na commit s `[skip ci]` u poruci jer se workflow tada možda neće pokrenuti.
+- Datum builda: posao `meta` određuje jedan datum (UTC) za cijeli run i šalje ga kao `OPENSEESPY_BUILD_DATE` u izradu wheelova. `pkg/setup.py` ga upisuje u kratki opis paketa, u README (oznaka `@BUILD_DATE@`) i u `openseespy/_build_info.py` (`openseespy.__build_date__`). Datum je i u naslovu i opisu GitHub Releasea.
+- Dokumentacija: https://opensees.grit.hr (u `project.urls`, README-u, opisu paketa i bilješkama izdanja).

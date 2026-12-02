@@ -5,8 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "openseespy-grit"
 version = "3.8.5"
-description = "OpenSeesPy (fork mgrubisic/OpenSees-Master, OPS_VERSION 3.8.5-grit)"
-readme = "README.md"
+# opis i README sadrže datum builda pa ih zadaje setup.py
+dynamic = ["description", "readme"]
 requires-python = ">=3.11,<3.16"
 license-files = ["COPYRIGHT"]
 classifiers = [
@@ -21,6 +21,8 @@ classifiers = [
 ]
 
 [project.urls]
+Documentation = "https://opensees.grit.hr"
+Homepage = "https://opensees.grit.hr"
 Source = "https://github.com/mgrubisic/OpenSees-Master"
 
 [tool.setuptools]

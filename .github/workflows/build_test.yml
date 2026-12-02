@@ -7,8 +7,18 @@ on:
     tags: ['v*']      # oznaka v<verzija> gradi i objavljuje na TestPyPI
 
 jobs:
+  meta:
+    name: datum builda
+    runs-on: ubuntu-latest
+    outputs:
+      build-date: ${{ steps.date.outputs.build-date }}
+    steps:
+    - id: date
+      run: echo "build-date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
   build:
     name: windows (Python ${{ matrix.python-version }})
+    needs: meta
     runs-on: windows-2022
     strategy:
       fail-fast: false  # pad jedne verzije ne prekida ostale
@@ -81,6 +91,8 @@ jobs:
 
     - name: Build wheel
       shell: pwsh
+      env:
+        OPENSEESPY_BUILD_DATE: ${{ needs.meta.outputs.build-date }}
       run: |
         Copy-Item ./build/Release/opensees.pyd, ./build/Release/libiomp5md.dll ./pkg/openseespy/
         Copy-Item ./COPYRIGHT ./pkg/
@@ -99,7 +111,7 @@ jobs:
         & $py -m pip install $whl
         if ($LASTEXITCODE -ne 0) { throw "Instalacija wheela nije uspjela" }
         Set-Location $env:RUNNER_TEMP
-        & $py -c "import openseespy, openseespy.opensees as ops; print(openseespy.__version__, ops.__file__); ops.wipe()"
+        & $py -c "import openseespy, openseespy.opensees as ops; print(openseespy.__version__, openseespy.__build_date__, ops.__file__); ops.wipe()"
         if ($LASTEXITCODE -ne 0) { throw "Uvoz openseespy.opensees iz wheela nije uspio" }
         $env:PYTHONPATH = (& $py -c "import os, openseespy; print(os.path.dirname(openseespy.__file__))")
         & $py $example
@@ -124,6 +136,7 @@ jobs:
   build-linux:
     name: linux manylinux_2_28 (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    needs: meta
     container: quay.io/pypa/manylinux_2_28_x86_64
     timeout-minutes: 150
     strategy:
@@ -191,6 +204,8 @@ jobs:
         ls -l build/Release/OpenSeesPy.so
 
     - name: Build and repair wheel
+      env:
+        OPENSEESPY_BUILD_DATE: ${{ needs.meta.outputs.build-date }}
       run: |
         PY="${{ steps.py.outputs.python }}"
         cp build/Release/OpenSeesPy.so pkg/openseespy/opensees.so
@@ -206,7 +221,7 @@ jobs:
         /tmp/wheeltest/bin/pip install wheelhouse/*.whl
         example="$PWD/EXAMPLES/ExamplePython/example_variable_analysis.py"
         cd /tmp
-        /tmp/wheeltest/bin/python -c "import openseespy, openseespy.opensees as ops; print(openseespy.__version__, ops.__file__); ops.wipe()"
+        /tmp/wheeltest/bin/python -c "import openseespy, openseespy.opensees as ops; print(openseespy.__version__, openseespy.__build_date__, ops.__file__); ops.wipe()"
         PYTHONPATH="$(/tmp/wheeltest/bin/python -c 'import os, openseespy; print(os.path.dirname(openseespy.__file__))')" \
           /tmp/wheeltest/bin/python "$example"
 
@@ -219,7 +234,7 @@ jobs:
 
   release:
     name: objava u Releases
-    needs: build  # pokreće se samo ako prođu sve verzije
+    needs: [meta, build]  # pokreće se samo ako prođu sve verzije
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -236,6 +251,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         TAG: openseespy-win-${{ github.run_number }}-${{ github.run_attempt }}
+        BUILD_DATE: ${{ needs.meta.outputs.build-date }}
       run: |
         for dir in dist/openseespy-windows-py*; do
           cp COPYRIGHT "$dir/"
@@ -243,8 +259,8 @@ jobs:
         done
         gh release create "$TAG" openseespy-windows-py*.zip \
           --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-          --title "OpenSeesPy za Windows (build #${GITHUB_RUN_NUMBER})" \
-          --notes "Odaberite ZIP prema verziji Pythona. Commit: ${GITHUB_SHA}"
+          --title "OpenSeesPy za Windows (build #${GITHUB_RUN_NUMBER}, ${BUILD_DATE})" \
+          --notes "Datum builda: ${BUILD_DATE}. Dokumentacija: https://opensees.grit.hr. Odaberite ZIP prema verziji Pythona. Commit: ${GITHUB_SHA}"
 
   publish:
     name: objava na TestPyPI
