@@ -163,15 +163,30 @@ jobs:
         CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       run: |
         /opt/conan/bin/conan install . --build=missing
-        # manylinux Python nema libpython: preskače se find_package(Python ...),
-        # zadaju se zaglavlja, a simboli Pythona razrješavaju se pri uvozu modula.
+        # manylinux Python nema libpython. Glavni CMakeLists: preskače se
+        # find_package(Python ...) zadavanjem Python_* varijabli. Podmape sparsePython
+        # traže find_package(Python3 COMPONENTS Development REQUIRED), pa ih zamjenjuje
+        # FindPython3.cmake koji daje samo zaglavlja; simboli Pythona razrješavaju se
+        # pri uvozu modula, kako i treba za Linux ekstenziju.
+        mkdir -p /tmp/cmake-shim
+        cat > /tmp/cmake-shim/FindPython3.cmake <<'EOF'
+        set(Python3_FOUND TRUE)
+        set(Python3_Development_FOUND TRUE)
+        if(NOT TARGET Python3::Python)
+          add_library(Python3::Python INTERFACE IMPORTED)
+          set_target_properties(Python3::Python PROPERTIES
+            INTERFACE_INCLUDE_DIRECTORIES "${Python3_INCLUDE_DIRS}")
+        endif()
+        EOF
         cmake -S . -B build/Release \
           -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake \
           -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_MODULE_PATH=/tmp/cmake-shim \
           -DPython_EXECUTABLE="${{ steps.py.outputs.python }}" \
           -DPython_INCLUDE_DIRS="${{ steps.py.outputs.include }}" \
           -DPython_LIBRARIES= \
-          -DPython_FOUND=TRUE
+          -DPython_FOUND=TRUE \
+          -DPython3_INCLUDE_DIRS="${{ steps.py.outputs.include }}"
         cmake --build build/Release --target OpenSeesPy -j"$(nproc)"
         ls -l build/Release/OpenSeesPy.so
 
