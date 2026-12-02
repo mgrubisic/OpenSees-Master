@@ -339,16 +339,17 @@ jobs:
           # commitu iza vrha mastera GitHub tokenu odbija s HTTP 403.
           tag="$GITHUB_REF_NAME"
           title="openseespy-grit ${VERSION} (build ${BUILD_DATE})"
-          target=()
+          opts=(--latest)
         else
+          # Ručno pokretanje: probni build kao prerelease, ne zamjenjuje zadnje izdanje.
           tag="openseespy-win-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           title="OpenSeesPy ${VERSION} (build #${GITHUB_RUN_NUMBER}, ${BUILD_DATE})"
-          target=(--target "$GITHUB_SHA")
+          opts=(--target "$GITHUB_SHA" --prerelease --latest=false)
         fi
         notes="Datum builda: ${BUILD_DATE}. Verzija paketa: ${VERSION}. Dokumentacija: https://opensees.grit.hr"
         notes+=$'\n\n'"Wheelovi (.whl) instaliraju se s pip install <datoteka>.whl; ZIP-ovi sadrže opensees.pyd za Windows. Commit: ${GITHUB_SHA}"
         gh release create "$tag" openseespy-windows-py*.zip wheels/*.whl \
-          --repo "$GITHUB_REPOSITORY" "${target[@]}" --latest \
+          --repo "$GITHUB_REPOSITORY" "${opts[@]}" \
           --title "$title" --notes "$notes"
 
   publish:
