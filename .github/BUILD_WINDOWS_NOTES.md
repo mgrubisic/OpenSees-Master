@@ -94,3 +94,5 @@ Pravilo: ako upstream popravi ili nadogradi Windows posao u `build_cmake.yml`, p
 - Oznaku ne stavljati na commit s `[skip ci]` u poruci jer se workflow tada možda neće pokrenuti.
 - Datum builda: posao `meta` određuje jedan datum (UTC) za cijeli run i šalje ga kao `OPENSEESPY_BUILD_DATE` u izradu wheelova. `pkg/setup.py` ga upisuje u kratki opis paketa, u README (oznaka `@BUILD_DATE@`) i u `openseespy/_build_info.py` (`openseespy.__build_date__`). Datum je i u naslovu i opisu GitHub Releasea.
 - Dokumentacija: https://opensees.grit.hr (u `project.urls`, README-u, opisu paketa i bilješkama izdanja).
+- Opis paketa na (Test)PyPI (`pkg/README.md`, kratki opis u `pkg/setup.py`) piše se isključivo na engleskom.
+- GitHub Release: kod oznake `v*` koristi postojeću oznaku (naslov `openseespy-grit <verzija> (build <datum>)`) i prilaže ZIP-ove i svih 10 wheelova. Kod ručnog pokretanja stvara oznaku `openseespy-win-<broj>-<pokušaj>`. GitHub tokenu workflowa odbija (HTTP 403) stvaranje oznake na commitu koji više nije vrh mastera, pa ručno pokrenut Release padne ako se master pomakne tijekom runa.

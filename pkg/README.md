@@ -1,16 +1,25 @@
 # openseespy-grit
 
-**Dokumentacija: [opensees.grit.hr](https://opensees.grit.hr)**
+**Documentation: [opensees.grit.hr](https://opensees.grit.hr)**
 
 | | |
 |---|---|
-| Datum builda | @BUILD_DATE@ |
-| Verzija paketa | @VERSION@ |
+| Build date | @BUILD_DATE@ |
+| Package version | @VERSION@ |
 | `OPS_VERSION` | `3.8.5-grit` |
-| Izvorni kod | https://github.com/mgrubisic/OpenSees-Master |
+| Source code | https://github.com/mgrubisic/OpenSees-Master |
 
-OpenSeesPy izgrađen iz forka https://github.com/mgrubisic/OpenSees-Master.
-Wheelovi za Windows (x86_64) i Linux (manylinux_2_28, x86_64), Python 3.11 – 3.15.
+OpenSeesPy built from the fork https://github.com/mgrubisic/OpenSees-Master.
+Wheels are provided for Windows (x86_64) and Linux (manylinux_2_28, x86_64),
+Python 3.11 to 3.15.
+
+## Installation
+
+```
+pip install openseespy-grit
+```
+
+## Usage
 
 ```python
 import openseespy
@@ -20,7 +29,9 @@ print(openseespy.__version__, openseespy.__build_date__)
 ops.wipe()
 ```
 
-Paket koristi isti uvozni naziv (`openseespy`) kao službeni paket `openseespy`,
-pa ih ne treba instalirati u isto okruženje.
+This package uses the same import name (`openseespy`) as the official
+`openseespy` package, so the two should not be installed in the same environment.
 
-Licenca: vidi `COPYRIGHT` (OpenSees, The Regents of the University of California).
+## License
+
+See `COPYRIGHT` (OpenSees, The Regents of the University of California).

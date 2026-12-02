@@ -256,7 +256,7 @@ jobs:
 
   release:
     name: objava u Releases
-    needs: [meta, build]  # pokreće se samo ako prođu sve verzije
+    needs: [meta, build, build-linux]  # pokreće se samo ako prođu sve verzije
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -269,20 +269,38 @@ jobs:
         pattern: openseespy-windows-py*
         path: dist
 
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: wheel-*
+        path: wheels
+        merge-multiple: true
+
     - name: Pakiranje i objava
       env:
         GH_TOKEN: ${{ github.token }}
-        TAG: openseespy-win-${{ github.run_number }}-${{ github.run_attempt }}
         BUILD_DATE: ${{ needs.meta.outputs.build-date }}
+        VERSION: ${{ needs.meta.outputs.version }}
       run: |
         for dir in dist/openseespy-windows-py*; do
           cp COPYRIGHT "$dir/"
           zip -j -q "$(basename "$dir").zip" "$dir"/*
         done
-        gh release create "$TAG" openseespy-windows-py*.zip \
-          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-          --title "OpenSeesPy za Windows (build #${GITHUB_RUN_NUMBER}, ${BUILD_DATE})" \
-          --notes "Datum builda: ${BUILD_DATE}. Dokumentacija: https://opensees.grit.hr. Odaberite ZIP prema verziji Pythona. Commit: ${GITHUB_SHA}"
+        if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          # Oznaka već postoji, pa Release ne stvara novu. Stvaranje oznake na
+          # commitu iza vrha mastera GitHub tokenu odbija s HTTP 403.
+          tag="$GITHUB_REF_NAME"
+          title="openseespy-grit ${VERSION} (build ${BUILD_DATE})"
+          target=()
+        else
+          tag="openseespy-win-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          title="OpenSeesPy ${VERSION} (build #${GITHUB_RUN_NUMBER}, ${BUILD_DATE})"
+          target=(--target "$GITHUB_SHA")
+        fi
+        notes="Datum builda: ${BUILD_DATE}. Verzija paketa: ${VERSION}. Dokumentacija: https://opensees.grit.hr"
+        notes+=$'\n\n'"Wheelovi (.whl) instaliraju se s pip install <datoteka>.whl; ZIP-ovi sadrže opensees.pyd za Windows. Commit: ${GITHUB_SHA}"
+        gh release create "$tag" openseespy-windows-py*.zip wheels/*.whl \
+          --repo "$GITHUB_REPOSITORY" "${target[@]}" --latest \
+          --title "$title" --notes "$notes"
 
   publish:
     name: objava na TestPyPI

@@ -39,7 +39,7 @@ readme = ((HERE / "README.md").read_text(encoding="utf-8")
 setup(
     distclass=BinaryDistribution,
     version=VERSION,
-    description=f"OpenSeesPy (OPS_VERSION 3.8.5-grit), build {BUILD_DATE}. Dokumentacija: {DOCS_URL}",
+    description=f"OpenSeesPy (OPS_VERSION 3.8.5-grit), build {BUILD_DATE}. Documentation: {DOCS_URL}",
     long_description=readme,
     long_description_content_type="text/markdown",
 )
