@@ -384,3 +384,39 @@ jobs:
       uses: pypa/gh-action-pypi-publish@release/v1
       with:
         repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    name: objava na PyPI
+    # Radi samo za oznaku v* i samo kad je u repozitoriju postavljena varijabla
+    # PUBLISH_TO_PYPI=true (Settings -> Secrets and variables -> Actions -> Variables).
+    # Objava na PyPI-ju je nepovratna (ista verzija ne može se ponovno učitati), pa se
+    # izvodi tek nakon uspješne objave na TestPyPI i odobrenja okoline "pypi"
+    # (Settings -> Environments -> pypi -> Required reviewers).
+    needs: [meta, publish]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_TO_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/openseespy-grit
+    permissions:
+      id-token: write  # Trusted Publishing (OIDC), bez API tokena
+
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: wheel-*
+        path: dist
+        merge-multiple: true
+
+    - name: Provjera oznake i wheelova
+      run: |
+        ls -l dist
+        version="${{ needs.meta.outputs.version }}"
+        count=$(ls dist/openseespy_grit-"$version"-*.whl 2>/dev/null | wc -l)
+        if [ "$count" -ne 10 ]; then
+          echo "::error::Očekivano 10 wheelova verzije $version (oznaka $GITHUB_REF_NAME), pronađeno $count"
+          exit 1
+        fi
+
+    - name: Objava na PyPI
+      uses: pypa/gh-action-pypi-publish@release/v1
