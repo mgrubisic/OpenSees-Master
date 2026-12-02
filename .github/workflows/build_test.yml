@@ -1,17 +1,19 @@
-name: Build OpenSeesPy Windows
+name: Build OpenSeesPy
 # Odluke i održavanje: .github/BUILD_WINDOWS_NOTES.md
 
 on:
-  workflow_dispatch:  # ručno pokretanje
+  workflow_dispatch:  # ručno pokretanje (gradi i testira, ne objavljuje na TestPyPI)
+  push:
+    tags: ['v*']      # oznaka v<verzija> gradi i objavljuje na TestPyPI
 
 jobs:
   build:
-    name: build (Python ${{ matrix.python-version }})
+    name: windows (Python ${{ matrix.python-version }})
     runs-on: windows-2022
     strategy:
       fail-fast: false  # pad jedne verzije ne prekida ostale
       matrix:
-        python-version: ['3.12', '3.13', '3.14', '3.15']
+        python-version: ['3.11', '3.12', '3.13', '3.14', '3.15']
 
     steps:
     - uses: actions/checkout@v4
@@ -77,6 +79,32 @@ jobs:
         if ($LASTEXITCODE -ne 0) { throw "Uvoz modula opensees nije uspio" }
         python ./EXAMPLES/ExamplePython/example_variable_analysis.py
 
+    - name: Build wheel
+      shell: pwsh
+      run: |
+        Copy-Item ./build/Release/opensees.pyd, ./build/Release/libiomp5md.dll ./pkg/openseespy/
+        Copy-Item ./COPYRIGHT ./pkg/
+        python -m pip install --upgrade pip
+        python -m pip wheel ./pkg --no-deps -w wheelhouse
+        if ($LASTEXITCODE -ne 0) { throw "Izrada wheela nije uspjela" }
+        Get-ChildItem wheelhouse
+
+    - name: Test wheel (čisto virtualno okruženje)
+      shell: pwsh
+      run: |
+        $whl = (Get-ChildItem ./wheelhouse/*.whl).FullName
+        $example = (Resolve-Path ./EXAMPLES/ExamplePython/example_variable_analysis.py).Path
+        python -m venv "$env:RUNNER_TEMP\wheeltest"
+        $py = "$env:RUNNER_TEMP\wheeltest\Scripts\python.exe"
+        & $py -m pip install $whl
+        if ($LASTEXITCODE -ne 0) { throw "Instalacija wheela nije uspjela" }
+        Set-Location $env:RUNNER_TEMP
+        & $py -c "import openseespy, openseespy.opensees as ops; print(openseespy.__version__, ops.__file__); ops.wipe()"
+        if ($LASTEXITCODE -ne 0) { throw "Uvoz openseespy.opensees iz wheela nije uspio" }
+        $env:PYTHONPATH = (& $py -c "import os, openseespy; print(os.path.dirname(openseespy.__file__))")
+        & $py $example
+        if ($LASTEXITCODE -ne 0) { throw "Primjer s modulom iz wheela nije uspio" }
+
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
@@ -85,6 +113,94 @@ jobs:
         path: |
           build/Release/opensees.pyd
           build/Release/libiomp5md.dll
+
+    - name: Upload wheel
+      uses: actions/upload-artifact@v4
+      with:
+        name: wheel-windows-py${{ matrix.python-version }}
+        if-no-files-found: error
+        path: wheelhouse/*.whl
+
+  build-linux:
+    name: linux manylinux_2_28 (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13', '3.14', '3.15']
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Python i alati u kontejneru
+      id: py
+      run: |
+        ls /opt/python
+        tag="cp$(echo '${{ matrix.python-version }}' | tr -d .)"
+        PY="/opt/python/${tag}-${tag}/bin/python"
+        if [ ! -x "$PY" ]; then echo "::error::U slici manylinux_2_28 nema $PY"; exit 1; fi
+        "$PY" --version
+        echo "python=$PY" >> "$GITHUB_OUTPUT"
+        echo "include=$("$PY" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')" >> "$GITHUB_OUTPUT"
+        gcc --version | head -1
+        gfortran --version | head -1
+        cmake --version | head -1
+        auditwheel --version
+
+    - name: Install conan
+      run: |
+        /opt/python/cp312-cp312/bin/python -m venv /opt/conan
+        /opt/conan/bin/pip install conan
+        /opt/conan/bin/conan profile detect --force
+
+    - name: Configure and Build
+      env:
+        CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      run: |
+        /opt/conan/bin/conan install . --build=missing
+        # manylinux Python nema libpython: preskače se find_package(Python ...),
+        # zadaju se zaglavlja, a simboli Pythona razrješavaju se pri uvozu modula.
+        cmake -S . -B build/Release \
+          -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DPython_EXECUTABLE="${{ steps.py.outputs.python }}" \
+          -DPython_INCLUDE_DIRS="${{ steps.py.outputs.include }}" \
+          -DPython_LIBRARIES= \
+          -DPython_FOUND=TRUE
+        cmake --build build/Release --target OpenSeesPy -j"$(nproc)"
+        ls -l build/Release/OpenSeesPy.so
+
+    - name: Build and repair wheel
+      run: |
+        PY="${{ steps.py.outputs.python }}"
+        cp build/Release/OpenSeesPy.so pkg/openseespy/opensees.so
+        cp COPYRIGHT pkg/
+        "$PY" -m pip wheel ./pkg --no-deps -w dist
+        auditwheel show dist/*.whl
+        auditwheel repair --plat manylinux_2_28_x86_64 -w wheelhouse dist/*.whl
+        ls -l wheelhouse
+
+    - name: Test wheel (čisto virtualno okruženje)
+      run: |
+        "${{ steps.py.outputs.python }}" -m venv /tmp/wheeltest
+        /tmp/wheeltest/bin/pip install wheelhouse/*.whl
+        example="$PWD/EXAMPLES/ExamplePython/example_variable_analysis.py"
+        cd /tmp
+        /tmp/wheeltest/bin/python -c "import openseespy, openseespy.opensees as ops; print(openseespy.__version__, ops.__file__); ops.wipe()"
+        PYTHONPATH="$(/tmp/wheeltest/bin/python -c 'import os, openseespy; print(os.path.dirname(openseespy.__file__))')" \
+          /tmp/wheeltest/bin/python "$example"
+
+    - name: Upload wheel
+      uses: actions/upload-artifact@v4
+      with:
+        name: wheel-linux-py${{ matrix.python-version }}
+        if-no-files-found: error
+        path: wheelhouse/*.whl
 
   release:
     name: objava u Releases
@@ -114,3 +230,36 @@ jobs:
           --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
           --title "OpenSeesPy za Windows (build #${GITHUB_RUN_NUMBER})" \
           --notes "Odaberite ZIP prema verziji Pythona. Commit: ${GITHUB_SHA}"
+
+  publish:
+    name: objava na TestPyPI
+    needs: [build, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/openseespy-grit
+    permissions:
+      id-token: write  # Trusted Publishing (OIDC), bez API tokena
+
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: wheel-*
+        path: dist
+        merge-multiple: true
+
+    - name: Provjera oznake i wheelova
+      run: |
+        ls -l dist
+        version="${GITHUB_REF_NAME#v}"
+        count=$(ls dist/openseespy_grit-"$version"-*.whl 2>/dev/null | wc -l)
+        if [ "$count" -ne 10 ]; then
+          echo "::error::Očekivano 10 wheelova verzije $version (oznaka $GITHUB_REF_NAME), pronađeno $count"
+          exit 1
+        fi
+
+    - name: Objava
+      uses: pypa/gh-action-pypi-publish@release/v1
+      with:
+        repository-url: https://test.pypi.org/legacy/

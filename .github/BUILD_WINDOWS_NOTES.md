@@ -80,3 +80,15 @@ Nakon svakog uspješnog usklađivanja ažurirati tablicu s polaznim stanjem.
 | Uvoz modula u Pythonu | verzija Pythona pri kompiliranju (`Found Python` u zapisniku) |
 
 Pravilo: ako upstream popravi ili nadogradi Windows posao u `build_cmake.yml`, prenijeti iste promjene u `build_test.yml`.
+
+## Wheelovi, Linux i TestPyPI (2. 12. 2026.)
+
+- Workflow se zove **Build OpenSeesPy**. Python 3.11 – 3.15 na Windowsu i Linuxu.
+- `pkg/` sadrži paket `openseespy-grit` (verzija 3.8.5, `requires-python >=3.11,<3.16`). Uvoz: `import openseespy.opensees as ops`. Binarne datoteke (`opensees.pyd`/`.so`, `libiomp5md.dll`) i `COPYRIGHT` kopira CI; nisu u Gitu.
+- `pkg/setup.py` označava distribuciju kao binarnu, pa wheel dobiva oznaku `cp3XX-cp3XX-<platforma>`.
+- `OPS_VERSION` u `SRC/OPS_Globals.h` je `3.8.5-grit`; verzija paketa mora ostati u obliku PEP 440 (bez `-grit`).
+- Linux: kontejner `quay.io/pypa/manylinux_2_28_x86_64`, Python iz `/opt/python/cp3XX-cp3XX`, `auditwheel repair --plat manylinux_2_28_x86_64`. manylinux Python nema `libpython`, pa se CMakeu zadaju `Python_FOUND=TRUE`, `Python_INCLUDE_DIRS` i prazan `Python_LIBRARIES` (preskače se `find_package(Python)`).
+- Objava na TestPyPI: samo pri oznaci `v*` (posao `publish`, okruženje `testpypi`, Trusted Publishing). Ručno pokretanje ne objavljuje. Oznaka mora odgovarati verziji (`v3.8.5`) i mora biti točno 10 wheelova.
+- Na TestPyPI je potreban (pending) publisher: projekt `openseespy-grit`, vlasnik `mgrubisic`, repozitorij `OpenSees-Master`, workflow `build_test.yml`, okruženje `testpypi`.
+- Ista verzija ne može se ponovno učitati na TestPyPI; za novu objavu povećati `version` u `pkg/pyproject.toml` i `__version__` u `pkg/openseespy/__init__.py`.
+- Oznaku ne stavljati na commit s `[skip ci]` u poruci jer se workflow tada možda neće pokrenuti.
