@@ -6,7 +6,7 @@
 |---|---|
 | Build date | @BUILD_DATE@ |
 | Package version | @VERSION@ |
-| `OPS_VERSION` | `3.8.5-grit` |
+| `OPS_VERSION` | `@OPS_VERSION@` |
 | Source code | https://github.com/mgrubisic/OpenSees-Master |
 
 OpenSeesPy built from the fork https://github.com/mgrubisic/OpenSees-Master.
