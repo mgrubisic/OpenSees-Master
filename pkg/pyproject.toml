@@ -4,9 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openseespy-grit"
-version = "3.8.5"
-# opis i README sadrže datum builda pa ih zadaje setup.py
-dynamic = ["description", "readme"]
+# verziju (iz oznake v*), opis i README (s datumom builda) zadaje setup.py
+dynamic = ["version", "description", "readme"]
 requires-python = ">=3.11,<3.16"
 license-files = ["COPYRIGHT"]
 classifiers = [

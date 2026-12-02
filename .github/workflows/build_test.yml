@@ -8,13 +8,33 @@ on:
 
 jobs:
   meta:
-    name: datum builda
+    name: verzija i datum builda
     runs-on: ubuntu-latest
     outputs:
-      build-date: ${{ steps.date.outputs.build-date }}
+      build-date: ${{ steps.meta.outputs.build-date }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
-    - id: date
-      run: echo "build-date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  # oznake su potrebne za verziju ručnih pokretanja
+
+    - id: meta
+      run: |
+        echo "build-date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+        if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          # oznaka v3.8.6 -> verzija paketa 3.8.6
+          version="${GITHUB_REF_NAME#v}"
+        else
+          # ručno pokretanje: <zadnja oznaka>.dev<broj pokretanja>, npr. 3.8.5.dev12
+          last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v0.0.0)
+          version="${last#v}.dev${GITHUB_RUN_NUMBER}"
+        fi
+        if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$ ]]; then
+          echo "::error::Verzija '$version' nije valjana PEP 440 verzija (oznaka mora biti npr. v3.8.6)"
+          exit 1
+        fi
+        echo "Verzija paketa: $version"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
     name: windows (Python ${{ matrix.python-version }})
@@ -93,6 +113,7 @@ jobs:
       shell: pwsh
       env:
         OPENSEESPY_BUILD_DATE: ${{ needs.meta.outputs.build-date }}
+        OPENSEESPY_VERSION: ${{ needs.meta.outputs.version }}
       run: |
         Copy-Item ./build/Release/opensees.pyd, ./build/Release/libiomp5md.dll ./pkg/openseespy/
         Copy-Item ./COPYRIGHT ./pkg/
@@ -206,6 +227,7 @@ jobs:
     - name: Build and repair wheel
       env:
         OPENSEESPY_BUILD_DATE: ${{ needs.meta.outputs.build-date }}
+        OPENSEESPY_VERSION: ${{ needs.meta.outputs.version }}
       run: |
         PY="${{ steps.py.outputs.python }}"
         cp build/Release/OpenSeesPy.so pkg/openseespy/opensees.so
@@ -264,7 +286,7 @@ jobs:
 
   publish:
     name: objava na TestPyPI
-    needs: [build, build-linux]
+    needs: [meta, build, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment:
@@ -283,7 +305,7 @@ jobs:
     - name: Provjera oznake i wheelova
       run: |
         ls -l dist
-        version="${GITHUB_REF_NAME#v}"
+        version="${{ needs.meta.outputs.version }}"
         count=$(ls dist/openseespy_grit-"$version"-*.whl 2>/dev/null | wc -l)
         if [ "$count" -ne 10 ]; then
           echo "::error::Očekivano 10 wheelova verzije $version (oznaka $GITHUB_REF_NAME), pronađeno $count"

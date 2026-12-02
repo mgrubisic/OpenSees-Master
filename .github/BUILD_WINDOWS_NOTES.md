@@ -88,9 +88,9 @@ Pravilo: ako upstream popravi ili nadogradi Windows posao u `build_cmake.yml`, p
 - `pkg/setup.py` označava distribuciju kao binarnu, pa wheel dobiva oznaku `cp3XX-cp3XX-<platforma>`.
 - `OPS_VERSION` u `SRC/OPS_Globals.h` je `3.8.5-grit`; verzija paketa mora ostati u obliku PEP 440 (bez `-grit`).
 - Linux: kontejner `quay.io/pypa/manylinux_2_28_x86_64`, Python iz `/opt/python/cp3XX-cp3XX`, `auditwheel repair --plat manylinux_2_28_x86_64`. manylinux Python nema `libpython`, pa se CMakeu zadaju `Python_FOUND=TRUE`, `Python_INCLUDE_DIRS` i prazan `Python_LIBRARIES` (preskače se `find_package(Python)`).
-- Objava na TestPyPI: samo pri oznaci `v*` (posao `publish`, okruženje `testpypi`, Trusted Publishing). Ručno pokretanje ne objavljuje. Oznaka mora odgovarati verziji (`v3.8.5`) i mora biti točno 10 wheelova.
+- Objava na TestPyPI: samo pri oznaci `v*` (posao `publish`, okruženje `testpypi`, Trusted Publishing). Ručno pokretanje ne objavljuje. Moraju postojati točno 10 wheelova verzije iz oznake.
 - Na TestPyPI je potreban (pending) publisher: projekt `openseespy-grit`, vlasnik `mgrubisic`, repozitorij `OpenSees-Master`, workflow `build_test.yml`, okruženje `testpypi`.
-- Ista verzija ne može se ponovno učitati na TestPyPI; za novu objavu povećati `version` u `pkg/pyproject.toml` i `__version__` u `pkg/openseespy/__init__.py`.
+- Verzija paketa dolazi iz oznake: `v3.8.6` daje verziju `3.8.6` (mora biti PEP 440, npr. bez `-grit`). Ručno pokretanje daje `<zadnja oznaka>.dev<broj pokretanja>` i ne objavljuje. Ista verzija ne može se ponovno učitati na TestPyPI, pa svako izdanje treba novu oznaku. `OPS_VERSION` u `SRC/OPS_Globals.h` mijenja se ručno.
 - Oznaku ne stavljati na commit s `[skip ci]` u poruci jer se workflow tada možda neće pokrenuti.
 - Datum builda: posao `meta` određuje jedan datum (UTC) za cijeli run i šalje ga kao `OPENSEESPY_BUILD_DATE` u izradu wheelova. `pkg/setup.py` ga upisuje u kratki opis paketa, u README (oznaka `@BUILD_DATE@`) i u `openseespy/_build_info.py` (`openseespy.__build_date__`). Datum je i u naslovu i opisu GitHub Releasea.
 - Dokumentacija: https://opensees.grit.hr (u `project.urls`, README-u, opisu paketa i bilješkama izdanja).

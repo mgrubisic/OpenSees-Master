@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | Datum builda | @BUILD_DATE@ |
-| Verzija paketa | 3.8.5 |
+| Verzija paketa | @VERSION@ |
 | `OPS_VERSION` | `3.8.5-grit` |
 | Izvorni kod | https://github.com/mgrubisic/OpenSees-Master |
 
