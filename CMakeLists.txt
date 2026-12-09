@@ -34,6 +34,9 @@ include(OpenSeesFunctions)
 # include user config
 include(${PROJECT_SOURCE_DIR}/Conf.cmake)
 
+option(OPS_PARALLEL_PYTHON
+  "Build OpenSeesPy with MPI (OpenSeesMP-style), METIS 5, and MUMPS support" OFF)
+
 #
 # for ubuntu this has to be before the Compiler SPECIFIC stuff below .. go figure!
 #
@@ -352,6 +355,10 @@ foreach(filepath ${ops_include_files})
     set(OPS_INCLUDE_DIRS ${OPS_INCLUDE_DIRS} ${dir_path})
 endforeach()
 list(REMOVE_DUPLICATES OPS_INCLUDE_DIRS)
+if(OPS_PARALLEL_PYTHON OR DEFINED METIS_DIR)
+    # Exclude bundled METIS 4.0.1 headers so external METIS 5.x metis.h is used
+    list(FILTER OPS_INCLUDE_DIRS EXCLUDE REGEX "/OTHER/METIS(/|$)")
+endif()
 
 include_directories(${OPS_INCLUDE_DIRS})
 # end TODO
@@ -465,16 +472,47 @@ if(MPI_FOUND)
      set (MUMPS_LIBRARIES "")
   else()
      set (MUMPS_FLAG -D_MUMPS)
-     if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-       set (MUMPS_LIBRARIES "${MUMPS_DIR}/dmumps.lib;${MUMPS_DIR}/mumps_common.lib;${MUMPS_DIR}/pord.lib")
-     else()
-       set (MUMPS_LIBRARIES "${MUMPS_DIR}/libdmumps.a;${MUMPS_DIR}/libmumps_common.a;${MUMPS_DIR}/libpord.a")
+     if(NOT DEFINED MUMPS_INCLUDE_DIR)
+       if(EXISTS "${MUMPS_DIR}/include/dmumps_c.h")
+         set(MUMPS_INCLUDE_DIR "${MUMPS_DIR}/include")
+       else()
+         set(MUMPS_INCLUDE_DIR "${MUMPS_DIR}/_deps/mumps-src/include")
+       endif()
+     endif()
+     if(NOT DEFINED MUMPS_LIBRARIES)
+       if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+         set (MUMPS_LIBRARIES "${MUMPS_DIR}/dmumps.lib;${MUMPS_DIR}/mumps_common.lib;${MUMPS_DIR}/pord.lib")
+       elseif(EXISTS "${MUMPS_DIR}/lib/libdmumps.a")
+         set (MUMPS_LIBRARIES "${MUMPS_DIR}/lib/libdmumps.a;${MUMPS_DIR}/lib/libmumps_common.a;${MUMPS_DIR}/lib/libpord.a")
+       else()
+         set (MUMPS_LIBRARIES "${MUMPS_DIR}/libdmumps.a;${MUMPS_DIR}/libmumps_common.a;${MUMPS_DIR}/libpord.a")
+       endif()
      endif()
 
   endif()
 
   add_subdirectory("${PROJECT_SOURCE_DIR}/OTHER/SuperLU_DIST_4.3/SRC")
-  add_subdirectory("${PROJECT_SOURCE_DIR}/OTHER/METIS")
+  if(OPS_PARALLEL_PYTHON OR DEFINED METIS_DIR)
+    find_path(METIS_INCLUDE_DIR NAMES metis.h
+      HINTS "${METIS_DIR}/include" "${METIS_DIR}"
+    )
+    find_library(METIS_LIBRARY NAMES metis
+      HINTS "${METIS_DIR}/lib" "${METIS_DIR}/lib64" "${METIS_DIR}"
+    )
+    if(NOT METIS_INCLUDE_DIR OR NOT METIS_LIBRARY)
+      message(FATAL_ERROR "OPS_PARALLEL_PYTHON/METIS_DIR requires METIS 5.x (set -DMETIS_DIR=<prefix>). Found include='${METIS_INCLUDE_DIR}', lib='${METIS_LIBRARY}'")
+    endif()
+    message(STATUS "Using external METIS 5: include=${METIS_INCLUDE_DIR}, lib=${METIS_LIBRARY}")
+    add_library(METIS UNKNOWN IMPORTED)
+    set_target_properties(METIS PROPERTIES
+      IMPORTED_LOCATION "${METIS_LIBRARY}"
+      INTERFACE_INCLUDE_DIRECTORIES "${METIS_INCLUDE_DIR}"
+    )
+    include_directories(BEFORE SYSTEM "${METIS_INCLUDE_DIR}")
+    add_compile_definitions(_USE_METIS_5p1)
+  else()
+    add_subdirectory("${PROJECT_SOURCE_DIR}/OTHER/METIS")
+  endif()
 else()
   message(STATUS "MPI was NOT found.")
 endif()
@@ -485,6 +523,16 @@ if(MPI_FOUND AND DEFINED MUMPS_DIR)
 else()
   set(OPS_BUILD_PARALLEL FALSE)
   message(STATUS "MPI or MUMPS_DIR missing .. OpenSeesSP and OpenSeesMP will not be built")
+endif()
+
+if(OPS_PARALLEL_PYTHON)
+  if(NOT OPS_BUILD_PARALLEL)
+    message(FATAL_ERROR "OPS_PARALLEL_PYTHON=ON requires MPI and -DMUMPS_DIR=<path>")
+  endif()
+  find_package(OpenMP)
+  message(STATUS "OPS_PARALLEL_PYTHON=ON: enabling _PARALLEL_INTERPRETERS and _MUMPS for OpenSeesPy")
+  include_directories(SYSTEM ${MPI_CXX_INCLUDE_DIRS} ${MUMPS_INCLUDE_DIR})
+  add_compile_definitions(_PARALLEL_INTERPRETERS _MUMPS)
 endif()
 
 
@@ -772,7 +820,7 @@ if(OPS_BUILD_PARALLEL)
     )
 
 
-    target_include_directories(OpenSeesSP PRIVATE ${MUMPS_DIR}/_deps/mumps-src/include ${MPI_CXX_INCLUDE_DIRS})
+    target_include_directories(OpenSeesSP PRIVATE ${MUMPS_INCLUDE_DIR} ${MPI_CXX_INCLUDE_DIRS})
     target_compile_options(OpenSeesSP PRIVATE ${MPI_CXX_COMPILE_FLAGS})
 
     if (DEFINED OPENMPI)
@@ -832,7 +880,7 @@ if(OPS_BUILD_PARALLEL)
       ${OPS_SRC_DIR}/domain/subdomain/ShadowSubdomain.cpp
     )
 
-    target_include_directories(OpenSeesMP PRIVATE ${MUMPS_DIR}/_deps/mumps-src/include ${MPI_CXX_INCLUDE_DIRS})
+    target_include_directories(OpenSeesMP PRIVATE ${MUMPS_INCLUDE_DIR} ${MPI_CXX_INCLUDE_DIRS})
 
     target_compile_options(OpenSeesMP PRIVATE ${MPI_CXX_COMPILE_FLAGS})
 
@@ -893,6 +941,52 @@ target_link_libraries(OpenSeesPy
    Eigen3::Eigen	
    ${Python_LIBRARIES}
 )
+
+if(OPS_PARALLEL_PYTHON)
+  target_sources(OpenSeesPy PRIVATE
+    ${OPS_SRC_DIR}/actor/address/MPI_ChannelAddress.cpp
+    ${OPS_SRC_DIR}/actor/channel/MPI_Channel.cpp
+    ${OPS_SRC_DIR}/actor/machineBroker/MPI_MachineBroker.cpp
+    ${OPS_SRC_DIR}/domain/domain/partitioned/PartitionedDomain.cpp
+    ${OPS_SRC_DIR}/domain/domain/partitioned/PartitionedDomainEleIter.cpp
+    ${OPS_SRC_DIR}/domain/domain/partitioned/PartitionedDomainSubIter.cpp
+    ${OPS_SRC_DIR}/domain/subdomain/ActorSubdomain.cpp
+    ${OPS_SRC_DIR}/domain/subdomain/ShadowSubdomain.cpp
+    ${OPS_SRC_DIR}/system_of_eqn/linearSOE/diagonal/MPIDiagonalSOE.cpp
+    ${OPS_SRC_DIR}/system_of_eqn/linearSOE/diagonal/MPIDiagonalSolver.cpp
+    ${OPS_SRC_DIR}/system_of_eqn/linearSOE/mumps/MumpsSOE.cpp
+    ${OPS_SRC_DIR}/system_of_eqn/linearSOE/mumps/MumpsSolver.cpp
+    ${OPS_SRC_DIR}/system_of_eqn/linearSOE/mumps/MumpsParallelSOE.cpp
+    ${OPS_SRC_DIR}/system_of_eqn/linearSOE/mumps/MumpsParallelSolver.cpp
+    ${OPS_SRC_DIR}/system_of_eqn/linearSOE/sparseGEN/DistributedSuperLU.cpp
+    ${OPS_SRC_DIR}/system_of_eqn/linearSOE/sparseGEN/DistributedSparseGenColLinSOE.cpp
+    ${OPS_SRC_DIR}/system_of_eqn/linearSOE/sparseGEN/DistributedSparseGenRowLinSOE.cpp
+  )
+  target_include_directories(OpenSeesPy PRIVATE
+    ${MUMPS_INCLUDE_DIR}
+    ${MPI_CXX_INCLUDE_DIRS}
+    ${METIS_INCLUDE_DIR}
+  )
+  target_compile_options(OpenSeesPy PRIVATE ${MPI_CXX_COMPILE_FLAGS})
+  # Link MUMPS before METIS, ScaLAPACK, BLAS/LAPACK (OPS_Numerics), and MPI
+  # so static archive dependencies resolve in a single pass with GNU ld.
+  target_link_libraries(OpenSeesPy
+    ${MUMPS_LIBRARIES}
+    METIS
+    SUPERLU_DIST
+    ${SCALAPACK_LIBRARIES}
+    OPS_Numerics
+    ${MPI_CXX_LIBRARIES}
+    ${MPI_Fortran_LIBRARIES}
+    ${MPI_CXX_LINK_FLAGS}
+  )
+  if(OpenMP_Fortran_FOUND)
+    target_link_libraries(OpenSeesPy OpenMP::OpenMP_Fortran)
+  endif()
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(OpenSeesPy OpenMP::OpenMP_CXX)
+  endif()
+endif()
 
 
 #

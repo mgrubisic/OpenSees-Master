@@ -1,0 +1,142 @@
+#!/bin/bash
+# =============================================================================
+# Verifikacijski i 64-jezgreni benchmark za OpenSeesPy-MP na Padobranu
+# Provjerava:
+#   1. Topologiju i dodjelu točno 64 fizičke jezgre (AMD EPYC 7713)
+#   2. Iskorištenost svih 64 jezgri (/proc/stat + CPU affinity binding)
+#   3. Skaliranje i numeričku točnost za:
+#      - Eksplicitnu 3D analizu (MPIDiagonal + ExplicitDifference / ExplicitBathe)
+#      - Implicitnu 3D analizu (MUMPS + METIS 5 + OpenMP + Zen OpenBLAS)
+#      - METIS 5 ops.partition() i ParallelDisplacementControl (DistributedDisplacementControl)
+# =============================================================================
+#PBS -N ops_mp_bench64
+#PBS -q cpu
+#PBS -l select=1:ncpus=64:mem=240GB
+#PBS -l walltime=00:30:00
+#PBS -j oe
+#PBS -o hpc/bench_padobran_64.out
+#PBS -P NR-2026-09-014
+
+set -euo pipefail
+
+cd "${PBS_O_WORKDIR:-$HOME/OpenSees-Master}"
+
+set +u
+if ! type module >/dev/null 2>&1; then
+  source /etc/profile >/dev/null 2>&1 || true
+  type module >/dev/null 2>&1 || source /usr/share/lmod/lmod/init/bash
+fi
+module purge
+module load utils/gcc/12
+module load mpi/openmpi-x86_64
+module load libs/openblas/0.3.21
+module load libs/scalapack/2.1.0
+module load libs/hdf5/1.14.6
+module load utils/python/3.12.2
+# shellcheck disable=SC1091
+source "$HOME/venvs/opensees-mp/bin/activate"
+set -u
+
+export OMP_PROC_BIND=close
+export OMP_PLACES=cores
+export MPLBACKEND=Agg
+export PYTHONUNBUFFERED=1
+
+PBS_ALLOC_CPUS="$(awk '/^Cpus_allowed_list:/{print $2}' /proc/self/status)"
+export PBS_ALLOC_CPUS
+
+echo "======================================================================"
+echo " OpenSeesPy-MP 64-CORE BENCHMARK — Padobran"
+echo "  Datum           : $(date '+%F %T %Z')"
+echo "  Čvor            : $(hostname)"
+echo "  PBS_JOBID       : ${PBS_JOBID:-none}"
+echo "  Cpus_allowed    : ${PBS_ALLOC_CPUS}"
+echo "======================================================================"
+lscpu | grep -E "Model name|Architecture|CPU\(s\):|Thread|Core\(s\) per socket|Socket\(s\)|NUMA node" || true
+
+# Provjera raspodjele 64 dodijeljenih jezgri po NUMA čvorovima (procesorima)
+python3 - <<'PYEOF'
+import glob, os
+from collections import Counter
+spec = os.environ["PBS_ALLOC_CPUS"]
+cpus = []
+for part in spec.split(","):
+    if "-" in part:
+        a, b = part.split("-", 1)
+        cpus.extend(range(int(a), int(b) + 1))
+    elif part:
+        cpus.append(int(part))
+numa = Counter()
+for c in cpus:
+    nodes = glob.glob(f"/sys/devices/system/cpu/cpu{c}/node*")
+    nid = os.path.basename(nodes[0]) if nodes else "unknown"
+    numa[nid] += 1
+print(f"Dodijeljeno fizičkih jezgri: {len(cpus)} | Raspodjela po NUMA (EPYC socketima): {dict(sorted(numa.items()))}")
+PYEOF
+
+run_case() {
+  local np="$1"
+  local omp="$2"
+  shift 2
+  export OMP_NUM_THREADS="${omp}"
+  export OPENBLAS_NUM_THREADS="${omp}"
+  echo ""
+  echo "----------------------------------------------------------------------"
+  echo ">>> RUN: MPI_NP=${np}, OMP_NT=${omp} | args: $*"
+  echo "----------------------------------------------------------------------"
+  if [[ "${omp}" -gt 1 ]]; then
+    mpirun -np "${np}" \
+      --map-by "slot:PE=${omp}" --bind-to core \
+      -x OMP_NUM_THREADS -x OPENBLAS_NUM_THREADS -x OMP_PROC_BIND -x OMP_PLACES \
+      -x PBS_ALLOC_CPUS -x PATH -x LD_LIBRARY_PATH -x PYTHONUNBUFFERED \
+      python hpc/verify_mp.py "$@"
+  else
+    mpirun -np "${np}" \
+      --map-by slot --bind-to core \
+      -x OMP_NUM_THREADS -x OPENBLAS_NUM_THREADS \
+      -x PBS_ALLOC_CPUS -x PATH -x LD_LIBRARY_PATH -x PYTHONUNBUFFERED \
+      python hpc/verify_mp.py "$@"
+  fi
+}
+
+echo ""
+echo "======================================================================"
+echo " 1) EKSPLICITNI BENCHMARK (MPIDiagonal + ExplicitDifference, 217,107 DOF)"
+echo "    Mreža: 128 x 32 x 16 = 65,536 stdBrick elemenata"
+echo "======================================================================"
+run_case 1  1 --mode explicit --integrator ExplicitDifference --nx 128 --ny 32 --nz 16 --steps 50
+run_case 16 1 --mode explicit --integrator ExplicitDifference --nx 128 --ny 32 --nz 16 --steps 50 --cpu-stats
+run_case 64 1 --mode explicit --integrator ExplicitDifference --nx 128 --ny 32 --nz 16 --steps 50 --cpu-stats
+# Duži 64-jezgreni test (400 koraka) za stabilno mjerenje iskorištenosti svih 64 jezgri
+run_case 64 1 --mode explicit --integrator ExplicitDifference --nx 128 --ny 32 --nz 16 --steps 400 --cpu-stats
+
+echo ""
+echo "======================================================================"
+echo " 2) EKSPLICITNI BATHE BENCHMARK (MPIDiagonal + ExplicitBathe, 217,107 DOF)"
+echo "======================================================================"
+run_case 1  1 --mode explicit --integrator ExplicitBathe --nx 128 --ny 32 --nz 16 --steps 30
+run_case 64 1 --mode explicit --integrator ExplicitBathe --nx 128 --ny 32 --nz 16 --steps 30 --cpu-stats
+run_case 64 1 --mode explicit --integrator ExplicitBathe --nx 128 --ny 32 --nz 16 --steps 300 --cpu-stats
+
+echo ""
+echo "======================================================================"
+echo " 3) IMPLICITNI MUMPS BENCHMARK (METIS 5 + OpenMP + Zen OpenBLAS)"
+echo "    Mreža: 64 x 20 x 20 = 25,600 stdBrick elemenata (85,995 DOF)"
+echo "======================================================================"
+run_case 1  1 --mode implicit --nx 64 --ny 20 --nz 20 --steps 3 --icntl14 120
+run_case 8  8 --mode implicit --nx 64 --ny 20 --nz 20 --steps 3 --icntl14 120 --cpu-stats
+run_case 16 4 --mode implicit --nx 64 --ny 20 --nz 20 --steps 3 --icntl14 120 --cpu-stats
+run_case 32 2 --mode implicit --nx 64 --ny 20 --nz 20 --steps 3 --icntl14 120 --cpu-stats
+run_case 64 1 --mode implicit --nx 64 --ny 20 --nz 20 --steps 3 --icntl14 120 --cpu-stats
+
+echo ""
+echo "======================================================================"
+echo " 4) PROVJERA METIS 5 ops.partition() + ParallelDisplacementControl"
+echo "    Mreža: 32 x 16 x 16 = 8,192 stdBrick elemenata (28,611 DOF)"
+echo "======================================================================"
+run_case 16 4 --mode implicit --use-metis-partition --disp-control --nx 32 --ny 16 --nz 16 --steps 2 --icntl14 120 --cpu-stats
+
+echo ""
+echo "======================================================================"
+echo " BENCHMARK GOTOV: $(date '+%F %T %Z')"
+echo "======================================================================"

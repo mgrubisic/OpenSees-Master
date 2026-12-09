@@ -1,0 +1,79 @@
+#!/bin/bash
+# =============================================================================
+# OpenPBS predložak za paralelni OpenSeesPy-MP na Srce Padobran klasteru
+# (AMD EPYC 7713, 64 jezgre po procesoru / 128 jezgri i 486 GB RAM po čvoru).
+#
+# Primjeri predaje:
+#   # 1) Hibridni implicitni MUMPS (64 jezgre = 16 MPI × 4 OpenMP niti):
+#   qsub -v SCRIPT=moj_model.py,MPI_NP=16,OMP_NT=4 hpc/run_padobran_mp.pbs
+#
+#   # 2) Hibridni implicitni MUMPS (64 jezgre = 8 MPI × 8 OpenMP, 1 rank po L3 čipletu):
+#   qsub -v SCRIPT=moj_model.py,MPI_NP=8,OMP_NT=8 hpc/run_padobran_mp.pbs
+#
+#   # 3) Čisti MPI za eksplicitnu analizu (MPIDiagonal + ExplicitBathe/ExplicitDifference):
+#   qsub -v SCRIPT=moj_eksplicitni.py,MPI_NP=64,OMP_NT=1 hpc/run_padobran_mp.pbs
+#
+#   # 4) Cijeli čvor (128 jezgri, 450 GB RAM) ili bigmem (>480 GB RAM):
+#   qsub -l select=1:ncpus=128:mem=450GB -v SCRIPT=veliki.py,MPI_NP=32,OMP_NT=4 hpc/run_padobran_mp.pbs
+#   qsub -q bigmem -l select=1:ncpus=64:mem=900GB -v SCRIPT=ogromni.py,MPI_NP=16,OMP_NT=4 hpc/run_padobran_mp.pbs
+#
+# Redovi: cpu (do 168 h), cpu_30 (do 720 h), cpu_180 (do 4320 h), bigmem (do 168 h).
+# =============================================================================
+#PBS -N ops_mp
+#PBS -q cpu
+#PBS -l select=1:ncpus=64:mem=240GB
+#PBS -l walltime=48:00:00
+#PBS -j oe
+#PBS -P NR-2026-09-014
+
+set -euo pipefail
+
+cd "${PBS_O_WORKDIR:-$PWD}"
+
+set +u
+if ! type module >/dev/null 2>&1; then
+  source /etc/profile >/dev/null 2>&1 || true
+  type module >/dev/null 2>&1 || source /usr/share/lmod/lmod/init/bash
+fi
+module purge
+module load utils/gcc/12
+module load mpi/openmpi-x86_64
+module load libs/openblas/0.3.21
+module load libs/scalapack/2.1.0
+module load libs/hdf5/1.14.6
+module load utils/python/3.12.2
+
+# shellcheck disable=SC1091
+source "${VENV_DIR:-$HOME/venvs/opensees-mp}/bin/activate"
+set -u
+
+SCRIPT="${SCRIPT:?Zadati putanju skripte preko -v SCRIPT=moj_model.py}"
+MPI_NP="${MPI_NP:-16}"
+OMP_NT="${OMP_NT:-4}"
+
+export OMP_NUM_THREADS="${OMP_NT}"
+export OPENBLAS_NUM_THREADS="${OMP_NT}"
+export OMP_PROC_BIND=close
+export OMP_PLACES=cores
+export MPLBACKEND=Agg
+export PYTHONUNBUFFERED=1
+
+echo "$(date '+%F %T') | čvor=$(hostname) | MPI_NP=${MPI_NP} | OMP_NT=${OMP_NT} | skripta=${SCRIPT}"
+
+if [[ "${OMP_NT}" -gt 1 ]]; then
+  mpirun -np "${MPI_NP}" \
+    --map-by "slot:PE=${OMP_NT}" --bind-to core \
+    -x OMP_NUM_THREADS -x OPENBLAS_NUM_THREADS -x OMP_PROC_BIND -x OMP_PLACES \
+    -x PATH -x LD_LIBRARY_PATH -x PYTHONUNBUFFERED \
+    python "${SCRIPT}"
+else
+  # --map-by slot izbjegava pad OpenMPI-ja kada OpenPBS dodijeli neujednačen broj
+  # jezgri po NUMA čvorovima (zadano --map-by numa inače uzrokuje overload)
+  mpirun -np "${MPI_NP}" \
+    --map-by slot --bind-to core \
+    -x OMP_NUM_THREADS -x OPENBLAS_NUM_THREADS \
+    -x PATH -x LD_LIBRARY_PATH -x PYTHONUNBUFFERED \
+    python "${SCRIPT}"
+fi
+
+echo "$(date '+%F %T') | gotovo"
