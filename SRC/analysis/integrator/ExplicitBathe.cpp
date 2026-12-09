@@ -84,7 +84,7 @@ void *OPS_ExplicitBathe(void) {
     double alpha_lnvd = 0.0;
     while (OPS_GetNumRemainingInputArgs() > 0) {
         const char* opt = OPS_GetString();
-        if (opt == 0) {
+        if (opt == 0 || strcmp(opt, "Invalid String Input!") == 0) {
             // numeric argument from Python: the critical-timestep flag
             OPS_ResetCurrentInputArg(-1);
             int flag = 0;
