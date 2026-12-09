@@ -70,6 +70,7 @@ Sve promjene su izolirane iza CMake opcije **`-DOPS_PARALLEL_PYTHON=ON`** (zadan
   1. `SRC/interpreter/OpenSeesCommands.cpp`: ispravljen uvjet `OPS_GetNumRemainingInputArgs() >= 2` (ranije `> 2`, zbog čega su se `-ICNTL14`, `-ICNTL7` i `-matrixType` tiho ignorirali!) i deklaracija `MumpsSOE *theSOE` u sekvencijalnoj grani.
   2. `SRC/interpreter/OpenSeesMiscCommands.cpp`: ispravljen bug gdje je `-ufactor` u `ops.partition()` upisivao u `&ncuts` umjesto `&ufactor`; dodan `static_assert(sizeof(idx_t) == sizeof(int))` da spriječi tiho oštećenje memorije s 64-bitnim METIS-om.
   3. `SRC/actor/machineBroker/MPI_MachineBroker.cpp`: dodana provjera `MPI_Finalized` prije `MPI_Finalize()`, čime je omogućen siguran suživot `openseespy` i `mpi4py` u istoj Python skripti.
+  4. `SRC/recorder/MPCORecorder.cpp`: dodana opt-in opcija `-sync` za MPI sinkronizaciju `MODEL_STAGE[k]` u `_PARALLEL_INTERPRETERS` kod faznih/erozijskih analiza (detalji u [`hpc/MPCO_PARALLEL.md`](MPCO_PARALLEL.md)).
 
 ---
 

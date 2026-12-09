@@ -95,6 +95,8 @@ qsub -q bigmem -l select=1:ncpus=128:mpiprocs=32:ompthreads=4:mem=3800gb \
 ```
 
 > **Savjet za zauzeće RAM-a na Supeku:** Standardni CPU čvorovi imaju ~241 GB RAM, pa na dijeljenim čvorovima RAM često bude usko grlo prije CPU-a. Tražite samo onoliko `mem=...` koliko modelu stvarno treba (ili za modele >230 GB koristite 2+ čvora preko Slingshota odnosno `bigmem`).
+>
+> **Snimanje rezultata (`MPCORecorder` / STKO):** Za detaljne upute za paralelni `ops.recorder("mpco", f"out.part-{pid}.mpco", ..., "-sync")`, opciju `-T dt`/`-T nsteps` i izmjereni I/O utjecaj na `/lustre`, vidi [`hpc/MPCO_PARALLEL.md`](MPCO_PARALLEL.md).
 
 ---
 
