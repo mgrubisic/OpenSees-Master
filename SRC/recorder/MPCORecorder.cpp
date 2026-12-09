@@ -4604,26 +4604,30 @@ int MPCORecorder::record(int commitTag, double timeStamp)
 		new_stamp = new_stamp_max;
 #elif defined(_PARALLEL_INTERPRETERS)
 		if (m_data->sync_domain_change) {
-			int np = 1;
-			MPI_Comm_size(MPI_COMM_WORLD, &np);
-			if (np > 1) {
-				if (!m_data->first_domain_changed_done) {
+			int mpi_init = 0;
+			MPI_Initialized(&mpi_init);
+			if (mpi_init) {
+				int np = 1;
+				MPI_Comm_size(MPI_COMM_WORLD, &np);
+				if (np > 1) {
+					if (!m_data->first_domain_changed_done) {
+						m_data->local_domain_stamp = new_stamp;
+						int new_stamp_max = 0;
+						if (MPI_Allreduce(&new_stamp, &new_stamp_max, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD) != MPI_SUCCESS) {
+							opserr << "MPCORecorder::lambdaHasDomainChanged() Warning: MPI_Allreduce failed to get initial domain changed stamp\n";
+							return new_stamp;
+						}
+						return new_stamp_max;
+					}
+					int local_changed = (new_stamp != m_data->local_domain_stamp) ? 1 : 0;
 					m_data->local_domain_stamp = new_stamp;
-					int new_stamp_max = 0;
-					if (MPI_Allreduce(&new_stamp, &new_stamp_max, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD) != MPI_SUCCESS) {
-						opserr << "MPCORecorder::lambdaHasDomainChanged() Warning: MPI_Allreduce failed to get initial domain changed stamp\n";
+					int any_changed = 0;
+					if (MPI_Allreduce(&local_changed, &any_changed, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD) != MPI_SUCCESS) {
+						opserr << "MPCORecorder::lambdaHasDomainChanged() Warning: MPI_Allreduce failed to sync domain change\n";
 						return new_stamp;
 					}
-					return new_stamp_max;
+					return any_changed ? (m_data->info.current_model_stage_id + 1) : m_data->info.current_model_stage_id;
 				}
-				int local_changed = (new_stamp != m_data->local_domain_stamp) ? 1 : 0;
-				m_data->local_domain_stamp = new_stamp;
-				int any_changed = 0;
-				if (MPI_Allreduce(&local_changed, &any_changed, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD) != MPI_SUCCESS) {
-					opserr << "MPCORecorder::lambdaHasDomainChanged() Warning: MPI_Allreduce failed to sync domain change\n";
-					return new_stamp;
-				}
-				return any_changed ? (m_data->info.current_model_stage_id + 1) : m_data->info.current_model_stage_id;
 			}
 		}
 #endif // defined(_PARALLEL_PROCESSING)
@@ -6753,6 +6757,7 @@ void* OPS_MPCORecorder()
 			output_freq.reset();
 		}
 		else if (strcmp(data, "-sync") == 0) {
+			curr_opt = utils::parsing::opt_none;
 			sync_domain_change = true;
 		}
 		else if (strcmp(data, "-R") == 0) {
