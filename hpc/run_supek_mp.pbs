@@ -1,0 +1,84 @@
+#!/bin/bash
+# =============================================================================
+# OpenPBS predložak za paralelni OpenSeesPy-MP na superračunalu Supek (Srce)
+# (HPE Cray EX2500, 2x AMD EPYC 7763 = 128 fizičkih jezgri i ~241 GB RAM/čvor,
+#  HPE Cray Slingshot 200 Gbps — podržava 1 ili više čvorova!).
+#
+# Primjeri predaje (uvijek navesti :mpiprocs=PPN radi ispravnog Cray PALS bindanja!):
+#   # 1) Jedan puni čvor (128 jezgri = 32 MPI × 4 OpenMP za implicitni MUMPS):
+#   qsub -l select=1:ncpus=128:mpiprocs=32:ompthreads=4:mem=230gb -v SCRIPT=moj_model.py,MPI_NP=32,PPN=32,OMP_NT=4 hpc/run_supek_mp.pbs
+#
+#   # 2) Jedan socket (64 jezgre = 32 MPI × 2 OpenMP ili 16 MPI × 4 OpenMP):
+#   qsub -l select=1:ncpus=64:mpiprocs=32:ompthreads=2:mem=120gb -v SCRIPT=moj_model.py,MPI_NP=32,PPN=32,OMP_NT=2 hpc/run_supek_mp.pbs
+#
+#   # 3) Jedan puni čvor čisti MPI za eksplicitnu analizu (128 MPI × 1 OMP):
+#   qsub -l select=1:ncpus=128:mpiprocs=128:ompthreads=1:mem=230gb -v SCRIPT=moj_eksplicitni.py,MPI_NP=128,PPN=128,OMP_NT=1 hpc/run_supek_mp.pbs
+#
+#   # 4) Više čvorova preko Slingshota 200 Gbps (npr. 2 čvora = 256 jezgri):
+#   qsub -l select=2:ncpus=128:mpiprocs=128:ompthreads=1:mem=230gb -l place=scatter -v SCRIPT=veliki.py,MPI_NP=256,PPN=128,OMP_NT=1 hpc/run_supek_mp.pbs
+#   qsub -l select=2:ncpus=128:mpiprocs=32:ompthreads=4:mem=230gb -l place=scatter -v SCRIPT=veliki_mumps.py,MPI_NP=64,PPN=32,OMP_NT=4 hpc/run_supek_mp.pbs
+#
+#   # 5) Bigmem čvor (4 TB RAM, 128 jezgri):
+#   qsub -q bigmem -l select=1:ncpus=128:mpiprocs=32:ompthreads=4:mem=3800gb -v SCRIPT=ogromni.py,MPI_NP=32,PPN=32,OMP_NT=4 hpc/run_supek_mp.pbs
+#
+# Redovi: cpu (do 168 h), cpu-test (do 1 h, max 256 jezgri / 500 GB), bigmem (do 168 h, 4 TB RAM).
+# =============================================================================
+#PBS -N ops_supek_mp
+#PBS -q cpu
+#PBS -l select=1:ncpus=128:mpiprocs=32:ompthreads=4:mem=230gb
+#PBS -l walltime=48:00:00
+#PBS -j oe
+#PBS -P NR-2026-09-014
+
+set -euo pipefail
+
+cd "${PBS_O_WORKDIR:-$PWD}"
+
+set +u
+if ! type module >/dev/null 2>&1; then
+  source /etc/profile >/dev/null 2>&1 || true
+  type module >/dev/null 2>&1 || source /usr/share/lmod/lmod/init/bash
+fi
+module purge
+module load PrgEnv-gnu/8.5.0
+module swap gcc-native/11.2 gcc-native/12.2
+module load craype-x86-milan
+module load cray-hdf5/1.14.3.5
+module load cray-pals
+module load libs/tcl/8.6.13-gnu
+module load utils/python/3.12.2
+
+# shellcheck disable=SC1091
+VENV_DIR="${VENV_DIR:-$HOME/venvs/opensees-mp}"
+source "${VENV_DIR}/bin/activate"
+set -u
+
+PY_EXE="${VENV_DIR}/bin/python"
+# Cray PALS mpiexec razrješava symlink venv/bin/python -> /apps/.../python3, pa
+# Python ne vidi pyvenv.cfg; eksplicitni PYTHONPATH osigurava učitavanje venv paketa
+VENV_SITE="$("${PY_EXE}" -c 'import site; print(":".join(site.getsitepackages()))')"
+export PYTHONPATH="${VENV_SITE}"
+SCRIPT="${SCRIPT:?Zadati putanju skripte preko -v SCRIPT=moj_model.py}"
+MPI_NP="${MPI_NP:-32}"
+OMP_NT="${OMP_NT:-4}"
+
+NUM_NODES=1
+if [[ -n "${PBS_NODEFILE:-}" && -f "${PBS_NODEFILE}" ]]; then
+  NUM_NODES="$(sort -u "${PBS_NODEFILE}" | wc -l)"
+fi
+PPN="${PPN:-$(( MPI_NP / NUM_NODES ))}"
+
+export OMP_NUM_THREADS="${OMP_NT}"
+export OPENBLAS_NUM_THREADS="${OMP_NT}"
+export OMP_PROC_BIND=close
+export OMP_PLACES=cores
+export MPICH_GPU_SUPPORT_ENABLED=0
+export MPLBACKEND=Agg
+export PYTHONUNBUFFERED=1
+
+echo "$(date '+%F %T') | čvorovi=${NUM_NODES} ($(hostname)) | MPI_NP=${MPI_NP} | PPN=${PPN} | OMP_NT=${OMP_NT} | skripta=${SCRIPT}"
+
+mpiexec -n "${MPI_NP}" --ppn "${PPN}" --depth "${OMP_NT}" --cpu-bind depth \
+  "${PY_EXE}" "${SCRIPT}"
+
+echo "$(date '+%F %T') | gotovo"

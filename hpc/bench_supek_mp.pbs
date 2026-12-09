@@ -1,0 +1,174 @@
+#!/bin/bash
+# =============================================================================
+# Verifikacijski i benchmark predložak za OpenSeesPy-MP na Supeku (HPE Cray EX2500)
+# Automatski se prilagođava dodijeljenim PBS resursima (1 ili više čvorova):
+#   - 64 jezgre (1 socket):  qsub -q cpu-test -l select=1:ncpus=64:mpiprocs=64:mem=64gb hpc/bench_supek_mp.pbs
+#   - 128 jezgri (1 čvor):   qsub -q cpu-test -l select=1:ncpus=128:mpiprocs=128:mem=230gb hpc/bench_supek_mp.pbs
+#   - 2 čvora Slingshot:     qsub -q cpu-test -l select=2:ncpus=16:mpiprocs=16:mem=4gb -l place=scatter hpc/bench_supek_mp.pbs
+#   - 2 punih čvora (256):   qsub -q cpu-test -l select=2:ncpus=128:mpiprocs=128:mem=230gb -l place=scatter hpc/bench_supek_mp.pbs
+# =============================================================================
+#PBS -N ops_supek_bench
+#PBS -q cpu-test
+#PBS -l select=1:ncpus=64:mpiprocs=64:mem=64gb
+#PBS -l walltime=00:30:00
+#PBS -j oe
+#PBS -o hpc/bench_supek_mp.out
+#PBS -P NR-2026-09-014
+
+set -euo pipefail
+
+cd "${PBS_O_WORKDIR:-$HOME/OpenSees-Master}"
+
+set +u
+if ! type module >/dev/null 2>&1; then
+  source /etc/profile >/dev/null 2>&1 || true
+  type module >/dev/null 2>&1 || source /usr/share/lmod/lmod/init/bash
+fi
+module purge
+module load PrgEnv-gnu/8.5.0
+module swap gcc-native/11.2 gcc-native/12.2
+module load craype-x86-milan
+module load cray-hdf5/1.14.3.5
+module load cray-pals
+module load libs/tcl/8.6.13-gnu
+module load utils/python/3.12.2
+# shellcheck disable=SC1091
+VENV_DIR="${VENV_DIR:-$HOME/venvs/opensees-mp}"
+source "${VENV_DIR}/bin/activate"
+set -u
+
+PY_EXE="${VENV_DIR}/bin/python"
+# Cray PALS mpiexec razrješava symlink venv/bin/python -> /apps/.../python3, pa
+# eksplicitni PYTHONPATH osigurava da svi MPI rankovi vide pakete iz venv-a
+VENV_SITE="$("${PY_EXE}" -c 'import site; print(":".join(site.getsitepackages()))')"
+export PYTHONPATH="${VENV_SITE}"
+
+export OMP_PROC_BIND=close
+export OMP_PLACES=cores
+export MPICH_GPU_SUPPORT_ENABLED=0
+export MPLBACKEND=Agg
+export PYTHONUNBUFFERED=1
+
+RAW_ALLOC_CPUS="$(awk '/^Cpus_allowed_list:/{print $2}' /proc/self/status)"
+# Supek ima uključen SMT=2 (fizičke jezgre 0-127, SMT niti 128-255):
+# izdvajamo po 1 fizičku jezgru (prvi CPU iz thread_siblings_list) za točan broj i /proc/stat
+PHYS_INFO="$("${PY_EXE}" - "${RAW_ALLOC_CPUS}" <<'PYEOF'
+import glob, os, sys
+from collections import Counter
+
+spec = sys.argv[1]
+cpus = []
+for part in spec.split(","):
+    if "-" in part:
+        a, b = part.split("-", 1)
+        cpus.extend(range(int(a), int(b) + 1))
+    elif part:
+        cpus.append(int(part))
+
+seen_cores = set()
+phys = []
+for c in sorted(cpus):
+    sib_path = f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list"
+    key = c
+    if os.path.exists(sib_path):
+        sib = open(sib_path).read().strip()
+        key = int(sib.replace("-", ",").split(",")[0])
+    if key not in seen_cores:
+        seen_cores.add(key)
+        phys.append(c)
+
+numa = Counter()
+for c in phys:
+    nodes = glob.glob(f"/sys/devices/system/cpu/cpu{c}/node*")
+    nid = os.path.basename(nodes[0]) if nodes else "unknown"
+    numa[nid] += 1
+
+print(len(phys))
+print(",".join(str(c) for c in phys))
+print(f"Fizičkih jezgri na čvoru 0: {len(phys)} (od {len(cpus)} logičkih/SMT) | NUMA raspodjela: {dict(sorted(numa.items()))}")
+PYEOF
+)"
+CPUS_PER_NODE="$(echo "${PHYS_INFO}" | sed -n '1p')"
+PBS_ALLOC_CPUS="$(echo "${PHYS_INFO}" | sed -n '2p')"
+PHYS_SUMMARY="$(echo "${PHYS_INFO}" | sed -n '3p')"
+export PBS_ALLOC_CPUS
+
+NODES_LIST="$(sort -u "${PBS_NODEFILE}" | tr '\n' ' ')"
+NUM_NODES="$(sort -u "${PBS_NODEFILE}" | wc -l)"
+TOTAL_CPUS="$(( CPUS_PER_NODE * NUM_NODES ))"
+
+echo "======================================================================"
+echo " OpenSeesPy-MP BENCHMARK — Supek (HPE Cray EX2500, AMD EPYC 7763)"
+echo "  Datum           : $(date '+%F %T %Z')"
+echo "  Čvorovi (${NUM_NODES})     : ${NODES_LIST}"
+echo "  Dodijeljeno     : ${TOTAL_CPUS} fizičkih jezgri (${NUM_NODES} x ${CPUS_PER_NODE})"
+echo "  PBS_JOBID       : ${PBS_JOBID:-none}"
+echo "  Cpus_allowed    : ${RAW_ALLOC_CPUS}"
+echo "  ${PHYS_SUMMARY}"
+echo "======================================================================"
+lscpu | grep -E "Model name|Architecture|CPU\(s\):|Thread|Core\(s\) per socket|Socket\(s\)|NUMA node" || true
+
+run_case() {
+  local np="$1"
+  local ppn="$2"
+  local omp="$3"
+  shift 3
+  export OMP_NUM_THREADS="${omp}"
+  export OPENBLAS_NUM_THREADS="${omp}"
+  echo ""
+  echo "----------------------------------------------------------------------"
+  echo ">>> RUN: MPI_NP=${np}, PPN=${ppn}, OMP_NT=${omp} | args: $*"
+  echo "----------------------------------------------------------------------"
+  mpiexec -n "${np}" --ppn "${ppn}" --depth "${omp}" --cpu-bind depth \
+    "${PY_EXE}" hpc/verify_mp.py "$@"
+}
+
+echo ""
+echo "======================================================================"
+echo " 1) EKSPLICITNI BENCHMARK (MPIDiagonal + ExplicitDifference, 217,107 DOF)"
+echo "    Mreža: 128 x 32 x 16 = 65,536 stdBrick elemenata"
+echo "======================================================================"
+run_case 1 1 1 --mode explicit --integrator ExplicitDifference --nx 128 --ny 32 --nz 16 --steps 50
+if [[ "${TOTAL_CPUS}" -ge 16 ]]; then
+  run_case 16 "$(( 16 / NUM_NODES > 0 ? 16 / NUM_NODES : 16 ))" 1 --mode explicit --integrator ExplicitDifference --nx 128 --ny 32 --nz 16 --steps 50 --cpu-stats
+fi
+run_case "${TOTAL_CPUS}" "${CPUS_PER_NODE}" 1 --mode explicit --integrator ExplicitDifference --nx 128 --ny 32 --nz 16 --steps 50 --cpu-stats
+run_case "${TOTAL_CPUS}" "${CPUS_PER_NODE}" 1 --mode explicit --integrator ExplicitDifference --nx 128 --ny 32 --nz 16 --steps 400 --cpu-stats
+
+echo ""
+echo "======================================================================"
+echo " 2) EKSPLICITNI BATHE BENCHMARK (MPIDiagonal + ExplicitBathe, 217,107 DOF)"
+echo "======================================================================"
+run_case 1 1 1 --mode explicit --integrator ExplicitBathe --nx 128 --ny 32 --nz 16 --steps 30
+run_case "${TOTAL_CPUS}" "${CPUS_PER_NODE}" 1 --mode explicit --integrator ExplicitBathe --nx 128 --ny 32 --nz 16 --steps 30 --cpu-stats
+run_case "${TOTAL_CPUS}" "${CPUS_PER_NODE}" 1 --mode explicit --integrator ExplicitBathe --nx 128 --ny 32 --nz 16 --steps 300 --cpu-stats
+
+echo ""
+echo "======================================================================"
+echo " 3) IMPLICITNI MUMPS BENCHMARK (METIS 5 + OpenMP + Cray LibSci Milan)"
+echo "    Mreža: 64 x 20 x 20 = 25,600 stdBrick elemenata (85,995 DOF)"
+echo "======================================================================"
+run_case 1 1 1 --mode implicit --nx 64 --ny 20 --nz 20 --steps 3 --icntl14 120
+for omp in 8 4 2 1; do
+  if (( CPUS_PER_NODE >= omp && CPUS_PER_NODE % omp == 0 )); then
+    ppn="$(( CPUS_PER_NODE / omp ))"
+    np="$(( ppn * NUM_NODES ))"
+    run_case "${np}" "${ppn}" "${omp}" --mode implicit --nx 64 --ny 20 --nz 20 --steps 3 --icntl14 120 --cpu-stats
+  fi
+done
+
+echo ""
+echo "======================================================================"
+echo " 4) PROVJERA METIS 5 ops.partition() + ParallelDisplacementControl"
+echo "    Mreža: 32 x 16 x 16 = 8,192 stdBrick elemenata (28,611 DOF)"
+echo "======================================================================"
+OMP_DC=4
+if (( CPUS_PER_NODE < 4 )); then OMP_DC=1; fi
+PPN_DC="$(( CPUS_PER_NODE / OMP_DC ))"
+NP_DC="$(( PPN_DC * NUM_NODES ))"
+run_case "${NP_DC}" "${PPN_DC}" "${OMP_DC}" --mode implicit --use-metis-partition --disp-control --nx 32 --ny 16 --nz 16 --steps 2 --icntl14 120 --cpu-stats
+
+echo ""
+echo "======================================================================"
+echo " BENCHMARK GOTOV: $(date '+%F %T %Z')"
+echo "======================================================================"
