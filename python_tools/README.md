@@ -1,0 +1,24 @@
+# `opensees-stko` — Pure-Python STKO Workflows for OpenSeesPy (Local & HPC)
+
+Pure-Python toolkit integrating proven ASDEA STKO workflows directly into **OpenSeesPy** and **OpenSeesPy-MP** (no `PyMpc` required):
+
+* `opensees_stko.adaptive` — Adaptive Transient, Cyclic DisplacementControl, and LoadControl solvers with algorithm fallback chain and custom error-control hooks.
+* `opensees_stko.energy_balance` — Pure-Python incremental energy balance tracker (writes STKO `.ebal` CSV) + STKO `EnergyBalanceData` reader.
+* `opensees_stko.edp_observer` & `opensees_stko.edp_monitor` — Runtime EDP observer (`IDR`, `RDR`, `PFA`, `PFV`, `BaseShear`, custom), `runs.json` manifest builder, full ASDEA `STKOEdpMonitor` aggregator (`code` / `ida` / `msa` + Baker 2015 MLE collapse fragility), realtime classifier (`LIVE` / `DONE_OK` / `DONE_COLLAPSE`), headless CLI (`stko-edp-aggregate`), and standalone desktop GUI.
+* `opensees_stko.mpco` — Validated `MPCORecorder` builder (ASCII check, `-N`/`-E`/`-T`/`-R`/`-sync`, MPI `.part-<pid>.mpco` naming) + pure `h5py` multi-partition `MPCOReader`.
+* `opensees_stko.monitor` — STKO-compatible `.plt` / `.stats` / `.tim` real-time monitor with MPI partition-boundary aggregation (`SUM` for reactions, `AVG` for kinematics).
+
+## Quick Install
+
+```bash
+pip install -e python_tools
+pip install -e "python_tools[hdf5,plot]"
+```
+
+## Run Tests
+
+```bash
+python python_tools/tests/test_opensees_stko.py
+```
+
+See [`hpc/STKO_OPENSEESPY_TOOLS.md`](../hpc/STKO_OPENSEESPY_TOOLS.md) for complete documentation and HPC examples.

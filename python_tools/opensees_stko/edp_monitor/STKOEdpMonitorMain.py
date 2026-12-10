@@ -1,0 +1,51 @@
+"""
+Entry point of the STKO EDP Monitor standalone app.
+
+Run in the suite ROOT directory (the launcher ``cd``s there): the plot widget
+polls ``.edp`` records + ``runs.json`` in ``os.getcwd()`` and aggregates them
+live. Mirrors STKOMonitorMain: it finds PySide2 / matplotlib / numpy and the Qt
+DLLs through ``STKO_INSTALL_DIR`` when started by STKO, and adds its own bundle
+directory to ``sys.path`` so the flat imports (STKOEdpMonitorWindow,
+nlth_edp_aggregate, edp_realtime) resolve regardless of the working directory.
+"""
+import os
+import sys
+
+
+def run(suite_dir=None):
+    if suite_dir and os.path.isdir(suite_dir):
+        os.chdir(suite_dir)
+    bundle_dir = os.path.dirname(os.path.abspath(__file__))
+    if bundle_dir not in sys.path:
+        sys.path.insert(0, bundle_dir)
+
+    from PySide2.QtCore import QLocale
+    from PySide2.QtWidgets import QApplication
+    from STKOEdpMonitorWindow import STKOEdpMonitorWindow
+    from stko_theme import apply_theme
+    app = QApplication(sys.argv)
+    apply_theme(app)                     # light or dark, from STKO_THEME
+    def_locale = QLocale(QLocale.English, QLocale.AnyCountry)
+    def_locale.setNumberOptions(
+        QLocale.OmitGroupSeparator | QLocale.RejectGroupSeparator)
+    QLocale.setDefault(def_locale)
+    form = STKOEdpMonitorWindow()
+    form.show()
+    sys.exit(app.exec_())
+
+
+# the bundle directory holds the flat-imported modules
+_bundle_dir = os.path.dirname(os.path.abspath(__file__))
+if _bundle_dir not in sys.path:
+    sys.path.insert(0, _bundle_dir)
+
+# find PySide2 / matplotlib / numpy + the Qt DLLs when launched by STKO
+if "STKO_INSTALL_DIR" in os.environ:
+    stko_dir = os.environ["STKO_INSTALL_DIR"]
+    sys.path.insert(0, "{}/python_packages".format(stko_dir))
+    path_name = "PATH"
+    path = os.environ.get(path_name, "")
+    os.environ[path_name] = "{}{}{}".format(stko_dir, os.pathsep, path)
+
+if __name__ == "__main__":
+    run(sys.argv[1] if len(sys.argv) > 1 else None)

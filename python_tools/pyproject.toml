@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opensees-stko"
+version = "0.1.0"
+description = "Pure-Python adaptive analysis, energy balance, MPI monitoring, MPCORecorder, and IDA/MSA/NLTH EDP tools for OpenSeesPy (local & HPC), inspired by ASDEA STKO"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+hdf5 = ["h5py>=3.0", "numpy>=1.20"]
+plot = ["matplotlib>=3.5", "numpy>=1.20"]
+mpi = ["mpi4py>=3.1"]
+gui = ["PySide6>=6.4", "matplotlib>=3.5", "numpy>=1.20"]
+all = ["h5py>=3.0", "numpy>=1.20", "matplotlib>=3.5", "mpi4py>=3.1"]
+
+[project.scripts]
+stko-edp-monitor = "opensees_stko.edp_monitor.STKOEdpMonitorMain:run"
+stko-edp-aggregate = "opensees_stko.edp_observer:cli_aggregate"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["opensees_stko*"]
+
+[tool.setuptools.package-data]
+"opensees_stko.edp_monitor" = ["*.css", "*.json"]
