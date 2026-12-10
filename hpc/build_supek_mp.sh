@@ -14,6 +14,9 @@
 #   JOBS             Broj paralelnih poslova         (zadano: 16)
 #   REBUILD_DEPS=1   Ponovno izgradi METIS/Eigen/MUMPS
 #   CLEAN_OPENSEES=1 Obriši BUILD_DIR prije CMake konfiguracije
+#   USE_MKL=1        Koristi Intel oneAPI MKL (2023.1.0) BLAS/LAPACK/ScaLAPACK
+#                    umjesto Cray LibSci (opcionalno za 1-čvorne OpenMP/MUMPS poslove)
+#   ARCH_FLAGS       Prilagođene zastavice kompajlera (zadano: Zen 3 Milan)
 # =============================================================================
 set -euo pipefail
 
@@ -26,8 +29,11 @@ BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build-supek-mp}"
 JOBS="${JOBS:-16}"
 REBUILD_DEPS="${REBUILD_DEPS:-0}"
 CLEAN_OPENSEES="${CLEAN_OPENSEES:-0}"
+USE_MKL="${USE_MKL:-0}"
 
-ARCH_FLAGS="-O3 -march=znver3 -fPIC"
+# AMD EPYC 7763 (Zen 3 / Milan): IEEE-754 sigurne optimizacije (bez -ffast-math),
+# s -fno-math-errno i -fno-stack-protector po uzoru na Xara CMakeLists.txt
+ARCH_FLAGS="${ARCH_FLAGS:--O3 -march=znver3 -fno-math-errno -fno-stack-protector -fPIC}"
 
 echo "======================================================================"
 echo " OpenSeesPy-MP build za Supek (HPE Cray EX2500, AMD EPYC 7763 znver3)"
@@ -36,6 +42,8 @@ echo "  DEPS_DIR  : ${DEPS_DIR}"
 echo "  BUILD_DIR : ${BUILD_DIR}"
 echo "  VENV_DIR  : ${VENV_DIR}"
 echo "  JOBS      : ${JOBS}"
+echo "  USE_MKL   : ${USE_MKL}"
+echo "  ARCH_FLAGS: ${ARCH_FLAGS}"
 echo "======================================================================"
 
 # -----------------------------------------------------------------------------
@@ -54,6 +62,9 @@ module load cray-hdf5/1.14.3.5
 module load cray-pals
 module load libs/tcl/8.6.13-gnu
 module load utils/python/3.12.2
+if [[ "${USE_MKL}" == "1" ]]; then
+  module load utils/intel-oneapi-mkl/2023.1.0
+fi
 set -u
 
 export CRAYPE_LINK_TYPE=dynamic
@@ -68,8 +79,16 @@ export CC="${CRAY_CC}"
 export CXX="${CRAY_CXX}"
 export FC="${CRAY_FC}"
 
-LIBSCI_LIB="${CRAY_LIBSCI_PREFIX_DIR}/lib/libsci_gnu_mp.so"
-SCALAPACK_LIB="${CRAY_LIBSCI_PREFIX_DIR}/lib/libsci_gnu_mpi_mp.so"
+if [[ "${USE_MKL}" == "1" ]]; then
+  MKL_LIB_DIR="${MKLROOT}/lib/intel64"
+  BLAS_LAPACK_LIBS="${MKL_LIB_DIR}/libmkl_gf_lp64.so;${MKL_LIB_DIR}/libmkl_gnu_thread.so;${MKL_LIB_DIR}/libmkl_core.so"
+  SCALAPACK_LIBS="${MKL_LIB_DIR}/libmkl_scalapack_lp64.so;${MKL_LIB_DIR}/libmkl_blacs_intelmpi_lp64.so;${BLAS_LAPACK_LIBS}"
+  LIBSCI_LIB="${BLAS_LAPACK_LIBS}"
+  SCALAPACK_LIB="${SCALAPACK_LIBS}"
+else
+  LIBSCI_LIB="${CRAY_LIBSCI_PREFIX_DIR}/lib/libsci_gnu_mp.so"
+  SCALAPACK_LIB="${CRAY_LIBSCI_PREFIX_DIR}/lib/libsci_gnu_mpi_mp.so"
+fi
 
 echo "--- Alati i biblioteke ---"
 echo "CRAY_CC   : ${CRAY_CC}"
@@ -229,6 +248,9 @@ fi
 PY_INC="$("${PY_EXE}" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')"
 PY_LIB_DIR="/apps/utils/python/3.12.2/lib"
 RPATH_DIRS="/opt/cray/pe/lib64:${CRAY_MPICH_DIR}/lib:${CRAY_LIBSCI_PREFIX_DIR}/lib:${CRAY_HDF5_PREFIX}/lib:/apps/libfabric/1.20.1/lib64:/opt/cray/pals/1.3.2/lib:${TCL_ROOT}/lib:/opt/rh/gcc-toolset-12/root/usr/lib64:${PY_LIB_DIR}"
+if [[ "${USE_MKL}" == "1" ]]; then
+  RPATH_DIRS="${MKL_LIB_DIR}:${RPATH_DIRS}"
+fi
 
 # -----------------------------------------------------------------------------
 # 6. Konfiguracija i izgradnja paralelnog OpenSeesPy

@@ -13,6 +13,9 @@
 #   JOBS            Broj paralelnih poslova         (zadano: 8)
 #   REBUILD_DEPS=1  Ponovno izgradi METIS/Eigen/MUMPS
 #   CLEAN_OPENSEES=1 Obriši BUILD_DIR prije CMake konfiguracije
+#   USE_MKL=1       Koristi Intel oneAPI MKL (2023.2.0) BLAS/LAPACK/ScaLAPACK
+#                   umjesto OpenBLAS + ScaLAPACK (opcionalno za 1-čvorne MUMPS poslove)
+#   ARCH_FLAGS      Prilagođene zastavice kompajlera (zadano: Zen 3 Milan)
 # =============================================================================
 set -euo pipefail
 
@@ -25,8 +28,11 @@ BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build-padobran-mp}"
 JOBS="${JOBS:-8}"
 REBUILD_DEPS="${REBUILD_DEPS:-0}"
 CLEAN_OPENSEES="${CLEAN_OPENSEES:-0}"
+USE_MKL="${USE_MKL:-0}"
 
-ARCH_FLAGS="-O3 -march=znver3 -fPIC"
+# AMD EPYC 7713 (Zen 3 / Milan): IEEE-754 sigurne optimizacije (bez -ffast-math),
+# s -fno-math-errno i -fno-stack-protector po uzoru na Xara CMakeLists.txt
+ARCH_FLAGS="${ARCH_FLAGS:--O3 -march=znver3 -fno-math-errno -fno-stack-protector -fPIC}"
 
 echo "======================================================================"
 echo " OpenSeesPy-MP build za Padobran (AMD EPYC 7713 znver3)"
@@ -35,6 +41,8 @@ echo "  DEPS_DIR  : ${DEPS_DIR}"
 echo "  BUILD_DIR : ${BUILD_DIR}"
 echo "  VENV_DIR  : ${VENV_DIR}"
 echo "  JOBS      : ${JOBS}"
+echo "  USE_MKL   : ${USE_MKL}"
+echo "  ARCH_FLAGS: ${ARCH_FLAGS}"
 echo "======================================================================"
 
 # -----------------------------------------------------------------------------
@@ -52,7 +60,19 @@ module load libs/openblas/0.3.21
 module load libs/scalapack/2.1.0
 module load libs/hdf5/1.14.6
 module load utils/python/3.12.2
+if [[ "${USE_MKL}" == "1" ]]; then
+  module load utils/intel-oneapi-mkl/2023.2.0
+fi
 set -u
+
+if [[ "${USE_MKL}" == "1" ]]; then
+  MKL_LIB_DIR="${MKLROOT}/lib/intel64"
+  LAPACK_LIBS="${MKL_LIB_DIR}/libmkl_gf_lp64.so;${MKL_LIB_DIR}/libmkl_gnu_thread.so;${MKL_LIB_DIR}/libmkl_core.so"
+  SCALAPACK_LIBS="${MKL_LIB_DIR}/libmkl_scalapack_lp64.so;${MKL_LIB_DIR}/libmkl_blacs_openmpi_lp64.so;${LAPACK_LIBS}"
+else
+  LAPACK_LIBS="/apps/libs/openblas/0.3.21/lib/libopenblas.so"
+  SCALAPACK_LIBS="/apps/libs/scalapack/2.1.0/lib/libscalapack.so"
+fi
 
 export CC=gcc
 export CXX=g++
@@ -209,6 +229,9 @@ fi
 PY_INC="$("${PY_EXE}" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')"
 PY_LIB_DIR="/apps/utils/python/3.12.2/lib"
 RPATH_DIRS="/usr/lib64/openmpi/lib:/apps/libs/openblas/0.3.21/lib:/apps/libs/scalapack/2.1.0/lib:/apps/libs/hdf5/1.14.6/lib:/opt/rh/gcc-toolset-12/root/usr/lib64:${PY_LIB_DIR}"
+if [[ "${USE_MKL}" == "1" ]]; then
+  RPATH_DIRS="${MKL_LIB_DIR}:${RPATH_DIRS}"
+fi
 
 # -----------------------------------------------------------------------------
 # 6. Konfiguracija i izgradnja paralelnog OpenSeesPy
@@ -240,8 +263,8 @@ cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" \
   -DMUMPS_DIR="${MUMPS_PREFIX}" \
   -DMUMPS_INCLUDE_DIR="${MUMPS_INC}" \
   -DMUMPS_LIBRARIES="${MUMPS_LIBS}" \
-  -DLAPACK_LIBRARIES="/apps/libs/openblas/0.3.21/lib/libopenblas.so" \
-  -DSCALAPACK_LIBRARIES="/apps/libs/scalapack/2.1.0/lib/libscalapack.so" \
+  -DLAPACK_LIBRARIES="${LAPACK_LIBS}" \
+  -DSCALAPACK_LIBRARIES="${SCALAPACK_LIBS}" \
   -DPython_EXECUTABLE="${PY_EXE}" \
   -DPython3_EXECUTABLE="${PY_EXE}" \
   -DPython_INCLUDE_DIRS="${PY_INC}" \

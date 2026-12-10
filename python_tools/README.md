@@ -7,6 +7,8 @@ Pure-Python toolkit integrating proven ASDEA STKO workflows directly into **Open
 * `opensees_stko.edp_observer` & `opensees_stko.edp_monitor` — Runtime EDP observer (`IDR`, `RDR`, `PFA`, `PFV`, `BaseShear`, custom), `runs.json` manifest builder, full ASDEA `STKOEdpMonitor` aggregator (`code` / `ida` / `msa` + Baker 2015 MLE collapse fragility), realtime classifier (`LIVE` / `DONE_OK` / `DONE_COLLAPSE`), headless CLI (`stko-edp-aggregate`), and standalone desktop GUI.
 * `opensees_stko.mpco` — Validated `MPCORecorder` builder (ASCII check, `-N`/`-E`/`-T`/`-R`/`-sync`, MPI `.part-<pid>.mpco` naming) + pure `h5py` multi-partition `MPCOReader`.
 * `opensees_stko.monitor` — STKO-compatible `.plt` / `.stats` / `.tim` real-time monitor with MPI partition-boundary aggregation (`SUM` for reactions, `AVG` for kinematics).
+* `opensees_stko.safe_ops` (`SafeModel`) — Lightweight drop-in safety wrapper inspired by Xara: explicit `pattern=` validation on loads, automatic Issue #1443 chained MP-constraint detection, `Auto` + `-fullGenLapack` eigen guard, and parallel OpenSeesPy-MP guards.
+* `openseespy-stubs/` — PEP 561 `.pyi` type stubs automatically installed alongside `opensees-stko` for IDE autocomplete (VS Code Pylance / PyCharm / mypy).
 
 ## Quick Install
 

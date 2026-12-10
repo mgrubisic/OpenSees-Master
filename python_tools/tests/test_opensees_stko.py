@@ -33,6 +33,8 @@ from opensees_stko import (
     MonitorManager,
     MPCORecorderConfig,
     MPCOReader,
+    SafeModel,
+    SafeModelError,
     StoryDriftDef,
     SuiteManifest,
     add_mpco_recorder,
@@ -382,6 +384,105 @@ class TestMPCORecorderAndReader(unittest.TestCase):
                 self.assertAlmostEqual(float(r[0, 0]), -40.0, places=8)
                 self.assertAlmostEqual(float(r[0, 1]), -25.0, places=8)
                 self.assertAlmostEqual(float(r[0, 2]), 0.0, places=8)
+
+
+class TestSafeModelAndTypeStubs(unittest.TestCase):
+    def test_safe_model_pattern_validation(self):
+        m = SafeModel(ops, strict=True)
+        m.wipe()
+        m.model(ndm=1, ndf=1)
+        m.node(1, 0.0)
+        m.node(2, 0.0)
+        m.fix(1, 1)
+        m.uniaxialMaterial("Elastic", 1, 1000.0)
+        m.element("zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1)
+
+        # Loading before any Plain pattern -> error
+        with self.assertRaises(SafeModelError):
+            m.load(2, 10.0)
+
+        m.timeSeries("Linear", 1)
+        m.pattern("Plain", 1, 1)
+        m.load(2, 10.0, pattern=1)  # OK
+
+        # Undefined pattern -> error
+        with self.assertRaises(SafeModelError):
+            m.load(2, 10.0, pattern=99)
+
+        # Stale pattern after creating a second Plain pattern -> error
+        m.pattern("Plain", 2, 1)
+        with self.assertRaises(SafeModelError):
+            m.load(2, 10.0, pattern=1)
+        m.load(2, 10.0, pattern=2)  # OK
+
+    def test_safe_model_chained_mp_and_eigen_guards(self):
+        m = SafeModel(ops, strict=True)
+        m.wipe()
+        m.model(ndm=1, ndf=1)
+        # Reproduces Issue #1443 problematicV1 tags (node6=4 < node5=5)
+        m.node(1, 0.0, "-mass", 0.0)
+        m.node(2, 0.0, "-mass", 2.0)
+        m.node(3, 0.0, "-mass", 2.0)
+        m.node(6, 0.0, "-mass", 4.0)
+        m.node(5, 0.0, "-mass", 2.0)
+        m.node(4, 0.0, "-mass", 8.0)
+        m.fix(1, 1)
+        m.uniaxialMaterial("Elastic", 1, 2.25e3)
+        m.element("zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1)
+        m.equalDOF(2, 3, 1)
+        m.equalDOF(2, 5, 1)
+        m.equalDOF(3, 6, 1)
+        m.equalDOF(5, 4, 1)  # reversed tag chain 2 -> 5 -> 4
+
+        diag = m.diagnostics()
+        self.assertEqual(len(diag["mp_chains"]), 2)
+        self.assertEqual(len(diag["mp_chains_with_reversed_tags"]), 1)
+
+        # Transformation blocked on chained MPs
+        with self.assertRaises(SafeModelError):
+            m.constraints("Transformation")
+
+        # eigen() without setting constraints first blocked on chained MPs
+        m.wipeAnalysis()
+        with self.assertRaises(SafeModelError):
+            m.eigen(1)
+
+        # Auto + -fullGenLapack blocked (spurious lambda=1.0 bug)
+        m.constraints("Auto", "-autoPenalty", 6.0)
+        with self.assertRaises(SafeModelError):
+            m.eigen("-fullGenLapack", 1)
+
+        # Auto + default eigen(1) succeeds with exact T1 = 0.5620 s
+        lam = m.eigen(1)
+        T1 = 2.0 * math.pi / math.sqrt(lam[0])
+        self.assertAlmostEqual(T1, 0.561986, places=4)
+
+    def test_safe_model_parallel_guards(self):
+        m = SafeModel(ops, strict=True, _force_np=4)
+        m.wipe()
+        m.model(ndm=1, ndf=1)
+        m.node(1, 0.0)
+        m.node(2, 0.0)
+        m.fix(1, 1)
+
+        with self.assertRaises(SafeModelError):
+            m.numberer("RCM")
+        with self.assertRaises(SafeModelError):
+            m.system("UmfPack")
+        with self.assertRaises(SafeModelError):
+            m.integrator("DisplacementControl", 2, 1, 0.01)
+        with self.assertRaises(SafeModelError):
+            m.integrator("DistributedDisplacementControl", 2, 1, 0.01)
+
+    def test_pep561_type_stubs_parse_cleanly(self):
+        import ast
+
+        stubs_dir = os.path.join(_REPO_PYTOOLS, "openseespy-stubs")
+        for fname in ("__init__.pyi", "opensees.pyi"):
+            fpath = os.path.join(stubs_dir, fname)
+            self.assertTrue(os.path.isfile(fpath), f"Missing stub: {fpath}")
+            with open(fpath, "r", encoding="utf-8") as fh:
+                ast.parse(fh.read(), filename=fpath)
 
 
 if __name__ == "__main__":

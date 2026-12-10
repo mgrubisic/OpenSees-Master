@@ -62,6 +62,10 @@ from .monitor import (
     TimingMonitor,
     MonitorManager,
 )
+from .safe_ops import (
+    SafeModel,
+    SafeModelError,
+)
 
 __all__ = [
     # adaptive
@@ -99,4 +103,7 @@ __all__ = [
     "StatisticsMonitor",
     "TimingMonitor",
     "MonitorManager",
+    # safe model wrapper
+    "SafeModel",
+    "SafeModelError",
 ]

@@ -172,6 +172,13 @@ The package `opensees-stko 0.1.0` (`python_tools/opensees_stko/`) is already ins
 | `EdpObserver`, `StoryDriftDef`, `SuiteManifest`, `aggregate_suite`, `format_suite_summary`, `plot_suite_summary`, CLI `stko-edp-aggregate` | Automated **Code / IDA / MSA** NLTH suite observer & aggregator (100% compatible with integrated ASDEA `STKOEdpMonitor` + Baker 2015 binomial MLE lognormal collapse fragility). Headless on HPC; live desktop GUI via `python -m opensees_stko.edp_monitor <suite_dir>`. |
 | `MPCORecorderConfig`, `add_mpco_recorder`, `MPCOReader` | Validated `MPCORecorder` registration (ASCII check, `-N`/`-E`/`-T`/`-R`/`-sync`, `.part-<pid>.mpco`) + pure-Python `h5py` reader that merges multi-part `.part-*.mpco` files with automatic `AVG`/`SUM` boundary reduction. |
 | `MonitorManager`, `MonitorAxis`, `PlotMonitor`, `StatisticsMonitor`, `TimingMonitor` | Writes STKO-compatible `.plt`, `.stats`, `.tim` files on rank 0 with MPI `SUM`/`AVG` boundary aggregation. |
+| `SafeModel`, `SafeModelError` | Drop-in safety wrapper over `ops` (inspired by Xara): validates explicit `pattern=` on loads, detects Issue #1443 chained MP constraints, blocks `Auto`/`Penalty` + `-fullGenLapack` eigen bugs, and guards parallel MPI commands (`ParallelRCM`, `Mumps`/`MPIDiagonal`, `ParallelDisplacementControl`). |
+| `openseespy-stubs` (PEP 561 `.pyi`) | Automatically installed via `pip install -e python_tools`; provides full IDE autocomplete & type checking for `import openseespy.opensees as ops` including parallel MP commands. |
+
+### Build-Time Performance & MKL Options (`hpc/build_supek_mp.sh`, `hpc/build_padobran_mp.sh`)
+
+* **Zen 3 / Milan Compiler Flags (default):** Both cluster build scripts compile with `ARCH_FLAGS="-O3 -march=znver3 -fno-math-errno -fno-stack-protector -fPIC"` (IEEE-754 safe — no `-ffast-math` — inspired by Xara's CMake optimization profile). Override via `ARCH_FLAGS="..."` if needed.
+* **Optional Intel oneAPI MKL Backend (`USE_MKL=1`):** Both clusters provide Intel oneAPI MKL (`utils/intel-oneapi-mkl/2023.1.0` on Supek, `2023.2.0` on Padobran). Default builds use Cray LibSci (Supek) and OpenBLAS + ScaLAPACK (Padobran); pass `USE_MKL=1 REBUILD_DEPS=1 CLEAN_OPENSEES=1` to link `Mumps` / `UmfPack` against MKL LP64 GNU-threaded BLAS/LAPACK/ScaLAPACK. *(Note: `OpenSees` does not yet expose `PARDISOGenLinSOE` to the Python interpreter; for native PARDISO, stateless `Model()`, or 3D geometrically-exact `ExactFrame3d` beams, use `peer-open-source/xara` in a separate venv.)*
 
 ---
 

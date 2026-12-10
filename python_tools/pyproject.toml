@@ -23,7 +23,9 @@ stko-edp-aggregate = "opensees_stko.edp_observer:cli_aggregate"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["opensees_stko*"]
+include = ["opensees_stko*", "openseespy-stubs*"]
 
 [tool.setuptools.package-data]
+"opensees_stko" = ["py.typed"]
 "opensees_stko.edp_monitor" = ["*.css", "*.json"]
+"openseespy-stubs" = ["*.pyi"]
