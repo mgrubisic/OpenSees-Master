@@ -1,0 +1,183 @@
+\documentclass[tikz,border=14pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit,backgrounds}
+
+\definecolor{NavyDark}{HTML}{1B365D}
+\definecolor{NavyLight}{HTML}{EBF1F8}
+\definecolor{BlueProc}{HTML}{2B6CB0}
+\definecolor{BlueFill}{HTML}{F0F6FC}
+\definecolor{AmberEdge}{HTML}{B7791F}
+\definecolor{AmberFill}{HTML}{FFFBEB}
+\definecolor{GreenEdge}{HTML}{276749}
+\definecolor{GreenFill}{HTML}{EDFBF3}
+\definecolor{RedEdge}{HTML}{9B2C2C}
+\definecolor{RedFill}{HTML}{FFF5F5}
+\definecolor{PurpleEdge}{HTML}{553C9A}
+\definecolor{PurpleFill}{HTML}{F5F0FF}
+\definecolor{SlateLine}{HTML}{4A5568}
+\definecolor{GrayText}{HTML}{2D3748}
+
+\tikzset{
+  font=\sffamily\small,
+  >=Stealth,
+  line/.style={draw=SlateLine, line width=0.95pt, ->, rounded corners=3pt},
+  yes/.style={font=\sffamily\footnotesize\bfseries, text=GreenEdge, fill=white, inner sep=1.5pt},
+  no/.style={font=\sffamily\footnotesize\bfseries, text=RedEdge, fill=white, inner sep=1.5pt},
+  startstop/.style={
+    rectangle, rounded corners=12pt, draw=NavyDark, fill=NavyDark,
+    text=white, font=\sffamily\small\bfseries, align=center,
+    minimum width=5.8cm, minimum height=0.95cm, inner sep=7pt, line width=1pt
+  },
+  successbox/.style={
+    rectangle, rounded corners=12pt, draw=GreenEdge, fill=GreenFill,
+    text=GreenEdge, font=\sffamily\small\bfseries, align=center,
+    minimum width=4.6cm, minimum height=0.95cm, inner sep=7pt, line width=1.1pt
+  },
+  abortbox/.style={
+    rectangle, rounded corners=12pt, draw=RedEdge, fill=RedFill,
+    text=RedEdge, font=\sffamily\small\bfseries, align=center,
+    minimum width=3.8cm, minimum height=0.95cm, inner sep=7pt, line width=1.1pt
+  },
+  process/.style={
+    rectangle, rounded corners=4pt, draw=BlueProc, fill=BlueFill,
+    text=GrayText, align=center, minimum width=6.5cm, minimum height=0.9cm,
+    inner sep=6pt, line width=0.95pt
+  },
+  hook/.style={
+    rectangle, rounded corners=4pt, draw=PurpleEdge, fill=PurpleFill,
+    text=GrayText, align=center, minimum width=6.5cm, minimum height=0.85cm,
+    inner sep=6pt, line width=0.95pt, dashed
+  },
+  decision/.style={
+    diamond, aspect=2.3, draw=AmberEdge, fill=AmberFill,
+    text=GrayText, font=\sffamily\footnotesize\bfseries, align=center,
+    inner sep=3pt, minimum width=4.7cm, line width=0.95pt
+  },
+  subproc/.style={
+    rectangle, rounded corners=4pt, draw=NavyDark, fill=NavyLight,
+    text=NavyDark, font=\sffamily\small\bfseries, align=center,
+    minimum width=6.5cm, minimum height=0.95cm, inner sep=6pt, line width=1.1pt
+  },
+  note/.style={
+    rectangle, rounded corners=3pt, draw=SlateLine!50, fill=white,
+    text=SlateLine, font=\sffamily\scriptsize, align=left, inner sep=5pt
+  }
+}
+
+\begin{document}
+\begin{tikzpicture}[node distance=0.72cm and 1.8cm]
+
+  % Main spine (title placed at end centered over full diagram)
+  \node[startstop] (start)
+    {Start \texttt{AdaptiveLoadControl.run()}};
+
+  \node[process, below=of start] (init)
+    {\textbf{Initialize} (\texttt{\_apply\_primary\_controls()})\\[2pt]
+     $\lambda_{\text{elapsed}} \leftarrow 0$,\; $f \leftarrow 1.0$,\; $k \leftarrow 1$,\;
+     $\Delta \lambda_0 = \Lambda_{\text{tot}} / N_0$,\; $\varepsilon_\lambda = 10^{-8}|\Delta \lambda_0|$};
+
+  \node[decision, below=0.8cm of init] (chk_end)
+    {$\lambda_{\text{elapsed}} \ge \Lambda_{\text{tot}} - \varepsilon_\lambda$\; ?};
+
+  \node[successbox, right=2.1cm of chk_end] (done_ok)
+    {\textbf{Target Load Factor Reached}\\[1pt]
+     \footnotesize Return \texttt{AnalysisResult(converged=True)}};
+
+  \node[process, below=0.85cm of chk_end] (calc_dlam)
+    {\textbf{Compute \& Clamp Load-Factor Increment}\\[2pt]
+     $\Delta \lambda = \Delta \lambda_0 \cdot f$;\quad
+     if $\lambda_{\text{elapsed}} + \Delta \lambda > \Lambda_{\text{tot}} - \varepsilon_\lambda$:
+     $\Delta \lambda = \Lambda_{\text{tot}} - \lambda_{\text{elapsed}}$\\[1pt]
+     \texttt{ops.integrator(integrator\_name, dlam, *extra\_args)}};
+
+  \node[hook, below=of calc_dlam] (before)
+    {\textbf{Pre-Step Hooks:} \texttt{on\_before\_step(state)}};
+
+  \node[subproc, below=of before] (attempt)
+    {\texttt{\_attempt\_step(lambda: ops.analyze(1))}\\[1pt]
+     \footnotesize Primary algo $\rightarrow$ fallback chain $\rightarrow$ optional relaxed tol};
+
+  \node[decision, below=0.85cm of attempt] (chk_ok)
+    {Converged (\texttt{ok == 0})\; ?};
+
+  % Converged path
+  \node[process, below=0.88cm of chk_ok] (update_state)
+    {\textbf{Update State \& Statistics}\\[2pt]
+     Read $(N_{\text{iter}}, \|\mathbf{r}\|)$ via \texttt{testIter() / testNorms()}\\[1pt]
+     $\lambda_{\text{elapsed}} \leftarrow \lambda_{\text{elapsed}} + \Delta \lambda$,\;
+     $\text{progress} = \lambda_{\text{elapsed}} / \Lambda_{\text{tot}}$};
+
+  \node[hook, below=of update_state] (after)
+    {\textbf{Post-Step Hooks:} \texttt{after\_err = on\_after\_step(state)}\\[1pt]
+     \footnotesize (\texttt{EnergyBalanceTracker}, \texttt{MonitorManager}; rank-0 log)};
+
+  \node[process, below=of after, draw=GreenEdge, fill=GreenFill] (adapt_ok)
+    {\textbf{Update Adaptive Factor $f$ \& Increment $k \leftarrow k + 1$}\\[2pt]
+     \texttt{after\_err == 0}: $\Delta f = \min(f_{\text{inc,max}},\; N_{\text{des}} / \max(1, N_{\text{iter}}))$\\
+     \texttt{after\_err != 0}: $\Delta f = \max(f_{\text{inc,min}},\; N_{\text{des}} / N_{\max})$;\quad
+     $f \leftarrow \min(f_{\max},\; f \cdot \Delta f)$};
+
+  % Non-converged path
+  \node[decision, right=2.2cm of chk_ok, minimum width=3.8cm] (chk_adapt)
+    {\texttt{adaptive == True}\; ?};
+
+  \node[process, below=0.92cm of chk_adapt, minimum width=4.7cm, draw=RedEdge, fill=RedFill] (cut_factor)
+    {\textbf{Cut Step Factor} (\texttt{retries += 1})\\[2pt]
+     $\Delta f = \max(f_{\text{inc,min}},\; N_{\text{des}} / N_{\max})$\\
+     $f \leftarrow f \cdot \Delta f$};
+
+  \node[decision, below=0.88cm of cut_factor, minimum width=3.8cm] (chk_fmin)
+    {$f < f_{\min}$\; ?};
+
+  \node[abortbox, right=1.2cm of chk_adapt] (abort_fixed)
+    {\textbf{Abort (Fixed Step)}\\[1pt]
+     \footnotesize \texttt{converged=False} / raise};
+
+  \node[abortbox, right=1.2cm of chk_fmin] (abort_min)
+    {\textbf{Abort ($f < f_{\min}$)}\\[1pt]
+     \footnotesize \texttt{converged=False} / raise};
+
+  \coordinate (left_rail_x) at ($(init.west)+(-1.35cm,0)$);
+  \coordinate (right_rail_x) at ($(abort_fixed.east)+(0.85cm,0)$);
+
+  % Arrows
+  \draw[line] (start) -- (init);
+  \draw[line] (init) -- (chk_end);
+  \draw[line] (chk_end) -- node[yes, above] {Yes} (done_ok);
+  \draw[line] (chk_end) -- node[no, right] {No} (calc_dlam);
+  \draw[line] (calc_dlam) -- (before);
+  \draw[line] (before) -- (attempt);
+  \draw[line] (attempt) -- (chk_ok);
+
+  \draw[line] (chk_ok) -- node[yes, right] {Yes} (update_state);
+  \draw[line] (update_state) -- (after);
+  \draw[line] (after) -- (adapt_ok);
+  \draw[line] (adapt_ok.west) -- (left_rail_x |- adapt_ok.west) |- (chk_end.west);
+
+  \draw[line] (chk_ok) -- node[no, above] {No} (chk_adapt);
+  \draw[line] (chk_adapt) -- node[no, above] {No} (abort_fixed);
+  \draw[line] (chk_adapt) -- node[yes, right] {Yes} (cut_factor);
+  \draw[line] (cut_factor) -- (chk_fmin);
+  \draw[line] (chk_fmin) -- node[yes, above] {Yes} (abort_min);
+  \draw[line] (chk_fmin.south) -- ++(0,-0.5cm) -| (right_rail_x |- chk_fmin.south)
+    |- node[pos=0.75, above, font=\sffamily\scriptsize\bfseries, text=AmberEdge, fill=white, inner sep=1.5pt] {Retry same $\lambda_{\text{elapsed}}$}
+    (calc_dlam.east);
+  \node[no, below right=0.05cm and 0.12cm of chk_fmin.south] {No};
+
+  \node[note, below=0.85cm of adapt_ok, text width=12.6cm] (legend)
+    {\textbf{Typical usage:} Gravity staging ($\Lambda_{\text{tot}} = 1.0$, \texttt{initial\_num\_incr = 10}, followed by
+     \texttt{ops.loadConst('-time', 0.0)}) or force-controlled static pushover.
+     Supports custom static integrators via \texttt{integrator\_name} and \texttt{extra\_integrator\_args}.};
+
+  % Centered title banner over full diagram width
+  \coordinate (full_mid) at ($(left_rail_x)!0.5!(right_rail_x)$);
+  \node[font=\sffamily\footnotesize, text=SlateLine, anchor=south] at (full_mid |- {$(start.north)+(0,0.45cm)$}) (subtitle)
+    {\texttt{opensees\_stko.adaptive.AdaptiveLoadControl} (STKO \texttt{template\_lc\_rev.tcl} + multi-algorithm fallback \& hooks)};
+  \node[font=\sffamily\large\bfseries, text=NavyDark, above=0.12cm of subtitle] (title)
+    {AdaptiveLoadControl — Adaptive Static Load-Control Flowchart};
+
+\end{tikzpicture}
+\end{document}

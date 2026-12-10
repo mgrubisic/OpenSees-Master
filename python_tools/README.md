@@ -23,4 +23,13 @@ pip install -e "python_tools[hdf5,plot]"
 python python_tools/tests/test_opensees_stko.py
 ```
 
+## Adaptive Solver Flowcharts (TikZ / PDF / PNG)
+
+Visual flowcharts for every adaptive analysis class in `opensees_stko/adaptive.py` are provided in `python_tools/docs/flowcharts/` (`.tex`, `.pdf`, and 300 DPI `.png`):
+
+* `adaptive_transient_flowchart` — `AdaptiveTransient` (transient dynamic analysis)
+* `adaptive_displacement_control_flowchart` — `AdaptiveDisplacementControl` (monotonic/cyclic pushover + auto MPI `ParallelDisplacementControl`)
+* `adaptive_load_control_flowchart` — `AdaptiveLoadControl` (gravity staging / force-controlled static analysis)
+* `adaptive_attempt_step_and_factor_flowchart` — Shared `_attempt_step()` multi-algorithm fallback chain & STKO adaptive factor equations
+
 See [`hpc/STKO_OPENSEESPY_TOOLS.md`](../hpc/STKO_OPENSEESPY_TOOLS.md) for complete documentation and HPC examples.

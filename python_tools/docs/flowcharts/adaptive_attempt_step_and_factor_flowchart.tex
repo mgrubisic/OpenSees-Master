@@ -1,0 +1,169 @@
+\documentclass[tikz,border=14pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit,backgrounds}
+
+\definecolor{NavyDark}{HTML}{1B365D}
+\definecolor{NavyLight}{HTML}{EBF1F8}
+\definecolor{BlueProc}{HTML}{2B6CB0}
+\definecolor{BlueFill}{HTML}{F0F6FC}
+\definecolor{AmberEdge}{HTML}{B7791F}
+\definecolor{AmberFill}{HTML}{FFFBEB}
+\definecolor{GreenEdge}{HTML}{276749}
+\definecolor{GreenFill}{HTML}{EDFBF3}
+\definecolor{RedEdge}{HTML}{9B2C2C}
+\definecolor{RedFill}{HTML}{FFF5F5}
+\definecolor{PurpleEdge}{HTML}{553C9A}
+\definecolor{PurpleFill}{HTML}{F5F0FF}
+\definecolor{SlateLine}{HTML}{4A5568}
+\definecolor{GrayText}{HTML}{2D3748}
+
+\tikzset{
+  font=\sffamily\small,
+  >=Stealth,
+  line/.style={draw=SlateLine, line width=0.95pt, ->, rounded corners=3pt},
+  yes/.style={font=\sffamily\footnotesize\bfseries, text=GreenEdge, fill=white, inner sep=1.5pt},
+  no/.style={font=\sffamily\footnotesize\bfseries, text=RedEdge, fill=white, inner sep=1.5pt},
+  startstop/.style={
+    rectangle, rounded corners=12pt, draw=NavyDark, fill=NavyDark,
+    text=white, font=\sffamily\small\bfseries, align=center,
+    minimum width=6.2cm, minimum height=0.9cm, inner sep=6pt, line width=1pt
+  },
+  successbox/.style={
+    rectangle, rounded corners=10pt, draw=GreenEdge, fill=GreenFill,
+    text=GreenEdge, font=\sffamily\small\bfseries, align=center,
+    minimum width=4.2cm, minimum height=0.85cm, inner sep=6pt, line width=1.1pt
+  },
+  failbox/.style={
+    rectangle, rounded corners=10pt, draw=RedEdge, fill=RedFill,
+    text=RedEdge, font=\sffamily\small\bfseries, align=center,
+    minimum width=4.6cm, minimum height=0.85cm, inner sep=6pt, line width=1.1pt
+  },
+  process/.style={
+    rectangle, rounded corners=4pt, draw=BlueProc, fill=BlueFill,
+    text=GrayText, align=center, minimum width=6.2cm, minimum height=0.85cm,
+    inner sep=6pt, line width=0.95pt
+  },
+  decision/.style={
+    diamond, aspect=2.35, draw=AmberEdge, fill=AmberFill,
+    text=GrayText, font=\sffamily\footnotesize\bfseries, align=center,
+    inner sep=3pt, minimum width=4.5cm, line width=0.95pt
+  },
+  formula/.style={
+    rectangle, rounded corners=5pt, draw=NavyDark!70, fill=white,
+    text=GrayText, align=left, text width=8.6cm, inner sep=8pt, line width=0.9pt
+  }
+}
+
+\begin{document}
+\begin{tikzpicture}[node distance=0.72cm and 1.4cm]
+
+  % =========================================================================
+  % LEFT PANEL: _attempt_step() multi-algorithm fallback & tolerance recovery
+  % =========================================================================
+  \node[startstop] (att_start)
+    {Enter \texttt{\_attempt\_step(analyze\_fn)}};
+
+  \node[process, below=of att_start] (try_prim)
+    {\textbf{1. Try Primary Algorithm \& Test}\\[1pt]
+     \footnotesize e.g. \texttt{Newton} + \texttt{NormDispIncr(tol, max\_iter)}; call \texttt{analyze\_fn()}};
+
+  \node[decision, below=0.75cm of try_prim] (chk_p1)
+    {\texttt{ok == 0}\; ?};
+
+  \node[process, below=0.8cm of chk_p1, draw=PurpleEdge, fill=PurpleFill] (try_fb)
+    {\textbf{2. Loop Over \texttt{fallback\_algorithms}}\\[2pt]
+     \footnotesize Default chain: \texttt{ModifiedNewton} $\rightarrow$ \texttt{NewtonLineSearch(0.8)}\\
+     \footnotesize $\rightarrow$ \texttt{KrylovNewton} $\rightarrow$ \texttt{BFGS} $\rightarrow$ \texttt{ModifiedNewton(-initial)}\\[1pt]
+     \footnotesize Apply \texttt{alt.apply(ops)} $\rightarrow$ call \texttt{analyze\_fn()}};
+
+  \node[decision, below=0.75cm of try_fb] (chk_p2)
+    {Any fallback\\ \texttt{ok == 0}\; ?};
+
+  \node[process, below=0.8cm of chk_p2, draw=AmberEdge, fill=AmberFill] (try_tol)
+    {\textbf{3. Optional Relaxed Test Tolerance}\\[2pt]
+     \footnotesize Only if \texttt{primary\_test} set \& \texttt{relaxed\_tol\_factor > 1.0}:\\
+     \footnotesize Temporarily scale $\text{tol} \leftarrow \text{tol} \times \texttt{relaxed\_tol\_factor}$ $\rightarrow$ \texttt{analyze\_fn()}};
+
+  \node[decision, below=0.75cm of try_tol] (chk_p3)
+    {\texttt{ok == 0}\; ?};
+
+  \node[process, right=2.1cm of chk_p2, minimum width=4.3cm, draw=GreenEdge, fill=GreenFill] (restore_ok)
+    {\textbf{Restore Primary Controls}\\[1pt]
+     \footnotesize \texttt{\_apply\_primary\_controls()}};
+
+  \node[successbox, above=1.0cm of restore_ok] (ret_ok)
+    {\textbf{Return \texttt{(0, alg\_used)}}};
+
+  \node[failbox, below=0.85cm of chk_p3] (ret_fail)
+    {\textbf{Restore Primary Controls \& Return \texttt{(ok != 0)}}\\[1pt]
+     \footnotesize Caller cuts adaptive step factor $f$};
+
+  % Left panel arrows
+  \draw[line] (att_start) -- (try_prim);
+  \draw[line] (try_prim) -- (chk_p1);
+  \draw[line] (chk_p1) -- node[no, right] {No} (try_fb);
+  \draw[line] (try_fb) -- (chk_p2);
+  \draw[line] (chk_p2) -- node[no, right] {No} (try_tol);
+  \draw[line] (try_tol) -- (chk_p3);
+  \draw[line] (chk_p3) -- node[no, right] {No} (ret_fail);
+
+  \draw[line] (chk_p1.east) -| node[yes, above, pos=0.25] {Yes} (ret_ok.north);
+  \draw[line] (chk_p2.east) -- node[yes, above] {Yes} (restore_ok.west);
+  \draw[line] (chk_p3.east) -| node[yes, above, pos=0.25] {Yes} (restore_ok.south);
+  \draw[line] (restore_ok) -- (ret_ok);
+
+  % =========================================================================
+  % RIGHT PANEL: STKO Adaptive Factor Update Formulas & Decision Rules
+  % =========================================================================
+  \node[startstop, right=7.3cm of att_start, minimum width=9.0cm, fill=NavyDark] (fac_hdr)
+    {STKO Adaptive Step-Factor Control ($f \in [f_{\min}, f_{\max}]$)};
+
+  \node[formula, below=0.6cm of fac_hdr, draw=GreenEdge, fill=GreenFill!55] (case1)
+    {\textbf{\color{GreenEdge}Case 1 — Converged Step (\texttt{ok == 0} \& \texttt{after\_err == 0})}\\[4pt]
+     $\displaystyle \Delta f = \min\!\left(f_{\text{inc,max}},\; \frac{N_{\text{des}}}{\max(1, N_{\text{iter}})}\right),$\\[4pt]
+     $\displaystyle f_{\text{new}} = \min\!\big(f_{\max},\; f \cdot \Delta f\big)$\\[6pt]
+     {\footnotesize Fast convergence ($N_{\text{iter}} < N_{\text{des}}$) grows the step up to $f_{\max}$;
+     slow convergence ($N_{\text{iter}} > N_{\text{des}}$) shrinks the step proactively before failure.}};
+
+  \node[formula, below=0.55cm of case1, draw=PurpleEdge, fill=PurpleFill!65] (case2)
+    {\textbf{\color{PurpleEdge}Case 2 — Custom Error Hook (\texttt{ok == 0} \& \texttt{after\_err != 0})}\\[4pt]
+     $\displaystyle \Delta f = \max\!\left(f_{\text{inc,min}},\; \frac{N_{\text{des}}}{N_{\max}}\right), \qquad f_{\text{new}} = \min\!\big(f_{\max},\; f \cdot \Delta f\big)$\\[6pt]
+     {\footnotesize Step is accepted, but next increment is cut (e.g., \texttt{EnergyBalanceTracker}
+     detected $|\text{Error}| > \texttt{max\_error\_percent}$ or IMPL-EX error control).}};
+
+  \node[formula, below=0.55cm of case2, draw=RedEdge, fill=RedFill!65] (case3)
+    {\textbf{\color{RedEdge}Case 3 — Non-Converged Step (\texttt{ok != 0} after all fallbacks)}\\[4pt]
+     $\displaystyle \Delta f = \max\!\left(f_{\text{inc,min}},\; \frac{N_{\text{des}}}{N_{\max}}\right), \qquad f_{\text{new}} = f \cdot \Delta f$\\[6pt]
+     {\footnotesize Step is rejected (\texttt{retries += 1}). If $f_{\text{new}} < f_{\min}$, abort with
+     \texttt{converged=False} (or raise \texttt{RuntimeError}); otherwise retry same state with smaller step.}};
+
+  \node[formula, below=0.5cm of case3, draw=SlateLine!60, fill=NavyLight!50] (params)
+    {\textbf{\color{NavyDark}Default \texttt{AdaptiveConfig} Parameters}\\[4pt]
+     \scriptsize
+     \begin{tabular}{@{}l@{\;\;}l@{\quad}l@{\;\;}l@{}}
+       \texttt{max\_factor} ($f_{\max}$) & \texttt{1.0} & \texttt{desired\_iter} ($N_{\text{des}}$) & \texttt{5} \\
+       \texttt{min\_factor} ($f_{\min}$) & \texttt{1e-4} & \texttt{max\_iter} ($N_{\max}$) & \texttt{25} \\
+       \texttt{max\_factor\_increment} & \texttt{1.5} & \texttt{min\_factor\_increment} & $f_{\min}$ \\
+       \texttt{relaxed\_tol\_factor} & \texttt{1.0} (off) & \texttt{adaptive} & \texttt{True}
+     \end{tabular}};
+
+  % Background panel frames
+  \begin{scope}[on background layer]
+    \node[draw=NavyDark!35, rounded corners=8pt, fill=NavyLight!25,
+          fit=(att_start)(try_prim)(try_fb)(try_tol)(ret_ok)(restore_ok)(ret_fail), inner sep=12pt] (left_panel) {};
+    \node[draw=NavyDark!35, rounded corners=8pt, fill=NavyLight!25,
+          fit=(fac_hdr)(case1)(case2)(case3)(params), inner sep=12pt] (right_panel) {};
+  \end{scope}
+
+  % Centered title banner over both panels
+  \coordinate (full_mid) at ($(left_panel.north west)!0.5!(right_panel.north east)$);
+  \node[font=\sffamily\footnotesize, text=SlateLine, anchor=south] at ($(full_mid)+(0,0.45cm)$) (subtitle)
+    {Shared base class \texttt{\_AdaptiveRunnerBase} in \texttt{opensees\_stko.adaptive} — used by Transient, DisplacementControl, and LoadControl};
+  \node[font=\sffamily\large\bfseries, text=NavyDark, above=0.12cm of subtitle] (title)
+    {Shared Convergence Recovery (\texttt{\_attempt\_step}) \& STKO Adaptive Factor Engine};
+
+\end{tikzpicture}
+\end{document}

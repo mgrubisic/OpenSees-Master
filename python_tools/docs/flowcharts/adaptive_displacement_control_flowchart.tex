@@ -1,0 +1,221 @@
+\documentclass[tikz,border=14pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit,backgrounds}
+
+\definecolor{NavyDark}{HTML}{1B365D}
+\definecolor{NavyLight}{HTML}{EBF1F8}
+\definecolor{BlueProc}{HTML}{2B6CB0}
+\definecolor{BlueFill}{HTML}{F0F6FC}
+\definecolor{AmberEdge}{HTML}{B7791F}
+\definecolor{AmberFill}{HTML}{FFFBEB}
+\definecolor{GreenEdge}{HTML}{276749}
+\definecolor{GreenFill}{HTML}{EDFBF3}
+\definecolor{RedEdge}{HTML}{9B2C2C}
+\definecolor{RedFill}{HTML}{FFF5F5}
+\definecolor{PurpleEdge}{HTML}{553C9A}
+\definecolor{PurpleFill}{HTML}{F5F0FF}
+\definecolor{TealEdge}{HTML}{234E52}
+\definecolor{TealFill}{HTML}{E6FFFA}
+\definecolor{SlateLine}{HTML}{4A5568}
+\definecolor{GrayText}{HTML}{2D3748}
+
+\tikzset{
+  font=\sffamily\small,
+  >=Stealth,
+  line/.style={draw=SlateLine, line width=0.95pt, ->, rounded corners=3pt},
+  yes/.style={font=\sffamily\footnotesize\bfseries, text=GreenEdge, fill=white, inner sep=1.5pt},
+  no/.style={font=\sffamily\footnotesize\bfseries, text=RedEdge, fill=white, inner sep=1.5pt},
+  startstop/.style={
+    rectangle, rounded corners=12pt, draw=NavyDark, fill=NavyDark,
+    text=white, font=\sffamily\small\bfseries, align=center,
+    minimum width=6.2cm, minimum height=0.95cm, inner sep=7pt, line width=1pt
+  },
+  successbox/.style={
+    rectangle, rounded corners=12pt, draw=GreenEdge, fill=GreenFill,
+    text=GreenEdge, font=\sffamily\small\bfseries, align=center,
+    minimum width=4.6cm, minimum height=0.95cm, inner sep=7pt, line width=1.1pt
+  },
+  abortbox/.style={
+    rectangle, rounded corners=12pt, draw=RedEdge, fill=RedFill,
+    text=RedEdge, font=\sffamily\small\bfseries, align=center,
+    minimum width=3.8cm, minimum height=0.95cm, inner sep=7pt, line width=1.1pt
+  },
+  process/.style={
+    rectangle, rounded corners=4pt, draw=BlueProc, fill=BlueFill,
+    text=GrayText, align=center, minimum width=6.8cm, minimum height=0.9cm,
+    inner sep=6pt, line width=0.95pt
+  },
+  cyclebox/.style={
+    rectangle, rounded corners=4pt, draw=TealEdge, fill=TealFill,
+    text=GrayText, align=center, minimum width=6.8cm, minimum height=0.95cm,
+    inner sep=6pt, line width=1pt
+  },
+  hook/.style={
+    rectangle, rounded corners=4pt, draw=PurpleEdge, fill=PurpleFill,
+    text=GrayText, align=center, minimum width=6.8cm, minimum height=0.85cm,
+    inner sep=6pt, line width=0.95pt, dashed
+  },
+  decision/.style={
+    diamond, aspect=2.4, draw=AmberEdge, fill=AmberFill,
+    text=GrayText, font=\sffamily\footnotesize\bfseries, align=center,
+    inner sep=3pt, minimum width=4.8cm, line width=0.95pt
+  },
+  subproc/.style={
+    rectangle, rounded corners=4pt, draw=NavyDark, fill=NavyLight,
+    text=NavyDark, font=\sffamily\small\bfseries, align=center,
+    minimum width=6.8cm, minimum height=0.95cm, inner sep=6pt, line width=1.1pt
+  },
+  note/.style={
+    rectangle, rounded corners=3pt, draw=SlateLine!50, fill=white,
+    text=SlateLine, font=\sffamily\scriptsize, align=left, inner sep=5pt
+  }
+}
+
+\begin{document}
+\begin{tikzpicture}[node distance=0.68cm and 1.8cm]
+
+  % Start & MPI integrator selection (title placed at end centered over full diagram)
+  \node[startstop] (start)
+    {Start \texttt{AdaptiveDisplacementControl.run()}};
+
+  \node[process, below=of start] (init)
+    {\textbf{Initialize \& Select Parallel/Serial Integrator}\\[2pt]
+     If \texttt{ops.getNP() > 1}: \texttt{ParallelDisplacementControl} else \texttt{DisplacementControl}\\[1pt]
+     \texttt{\_apply\_primary\_controls()},\quad $N_{\text{cyc}} = \text{len}(U) - 1$,\; $c \leftarrow 1$,\; $k \leftarrow 1$};
+
+  % Outer cycle loop decision
+  \node[decision, below=0.75cm of init] (chk_cycle)
+    {$c \le N_{\text{cyc}}$\; ?};
+
+  \node[successbox, right=2.2cm of chk_cycle] (done_all)
+    {\textbf{All Cycles Completed}\\[1pt]
+     \footnotesize Return \texttt{AnalysisResult(converged=True)}};
+
+  % Cycle setup
+  \node[cyclebox, below=0.75cm of chk_cycle] (cycle_init)
+    {\textbf{Setup Cycle Segment $c$} ($U_{c-1} \rightarrow U_c$,\; $T_{c-1} \rightarrow T_c$)\\[2pt]
+     $\Delta U_{\text{cyc}} = U_c - U_{c-1}$ (skip if $|\Delta U_{\text{cyc}}| \le 10^{-15}$),\;
+     $n_{\text{steps}} = \max\!\big(1, \lceil |\Delta U_{\text{cyc}}| / |\delta u_{\text{trial}}| \rceil\big)$\\[1pt]
+     $dU = \Delta U_{\text{cyc}} / n_{\text{steps}}$,\; $dT = \Delta T_{\text{cyc}} / n_{\text{steps}}$,\;
+     $f \leftarrow 1.0$,\; $u_{\text{cum}} \leftarrow 0.0$};
+
+  % Inner adaptive loop decision
+  \node[decision, below=0.75cm of cycle_init] (chk_du_done)
+    {$|u_{\text{cum}} - \Delta U_{\text{cyc}}| \le 10^{-10}$\; ?};
+
+  % Inner step computation
+  \node[process, below=0.78cm of chk_du_done] (calc_du)
+    {\textbf{Adapt \& Clamp Displacement Increment}\\[2pt]
+     $dU_{\text{ad}} = dU \cdot f$;\quad
+     clamp $dU_{\text{ad}} = \Delta U_{\text{cyc}} - u_{\text{cum}}$ within $\varepsilon_u = 10^{-8}|dU|$\\[1pt]
+     $dt_{\text{step}} = dT \cdot (dU_{\text{ad}} / dU)$;\quad
+     \texttt{ops.integrator(int\_name, node, dof, dU\_adapt)}};
+
+  \node[hook, below=of calc_du] (before)
+    {\textbf{Pre-Step Hooks:} \texttt{on\_before\_step(state)}};
+
+  \node[subproc, below=of before] (attempt)
+    {\texttt{\_attempt\_step(lambda: ops.analyze(1))}\\[1pt]
+     \footnotesize Primary algo $\rightarrow$ fallback chain $\rightarrow$ optional relaxed tol};
+
+  \node[decision, below=0.78cm of attempt] (chk_ok)
+    {Converged (\texttt{ok == 0})\; ?};
+
+  % Converged inner path
+  \node[process, below=0.82cm of chk_ok] (update_state)
+    {\textbf{Commit Cycle Progress \& Statistics}\\[2pt]
+     $u_{\text{cum}} \leftarrow u_{\text{cum}} + dU_{\text{ad}}$,\;
+     $t \leftarrow t + dt_{\text{step}}$,\;
+     read $(N_{\text{iter}}, \|\mathbf{r}\|)$};
+
+  \node[hook, below=of update_state] (after)
+    {\textbf{Post-Step Hooks:} \texttt{after\_err = on\_after\_step(state)} \footnotesize (rank-0 log)};
+
+  \node[process, below=of after, draw=GreenEdge, fill=GreenFill] (adapt_ok)
+    {\textbf{Update Factor $f$ \& Increment $k \leftarrow k + 1$}\\[2pt]
+     \texttt{after\_err == 0}: $\Delta f = \min(f_{\text{inc,max}}, N_{\text{des}} / \max(1, N_{\text{iter}}))$\\
+     \texttt{after\_err != 0}: $\Delta f = \max(f_{\text{inc,min}}, N_{\text{des}} / N_{\max})$;\quad
+     $f \leftarrow \min(f_{\max}, f \cdot \Delta f)$};
+
+  % Non-converged right path
+  \node[decision, right=2.2cm of chk_ok, minimum width=3.8cm] (chk_adapt)
+    {\texttt{adaptive == True}\; ?};
+
+  \node[process, below=0.88cm of chk_adapt, minimum width=4.6cm, draw=RedEdge, fill=RedFill] (cut_factor)
+    {\textbf{Cut Step Factor} (\texttt{retries += 1})\\[2pt]
+     $\Delta f = \max(f_{\text{inc,min}}, N_{\text{des}} / N_{\max})$\\
+     $f \leftarrow f \cdot \Delta f$};
+
+  \node[decision, below=0.85cm of cut_factor, minimum width=3.8cm] (chk_fmin)
+    {$f < f_{\min}$\; ?};
+
+  \node[abortbox, right=1.2cm of chk_adapt] (abort_fixed)
+    {\textbf{Abort (Fixed Step)}\\[1pt]
+     \footnotesize \texttt{converged=False} / raise};
+
+  \node[abortbox, right=1.2cm of chk_fmin] (abort_min)
+    {\textbf{Abort ($f < f_{\min}$)}\\[1pt]
+     \footnotesize \texttt{converged=False} / raise};
+
+  % Rails strictly outside boxes
+  \coordinate (inner_left_rail) at ($(calc_du.west)+(-1.15cm,0)$);
+  \coordinate (outer_left_rail) at ($(calc_du.west)+(-2.45cm,0)$);
+  \coordinate (right_rail_x) at ($(abort_fixed.east)+(0.85cm,0)$);
+
+  % Connections
+  \draw[line] (start) -- (init);
+  \draw[line] (init) -- (chk_cycle);
+  \draw[line] (chk_cycle) -- node[no, above] {No} (done_all);
+  \draw[line] (chk_cycle) -- node[yes, right] {Yes} (cycle_init);
+  \draw[line] (cycle_init) -- (chk_du_done);
+
+  % Cycle finished -> outer loop c += 1
+  \draw[line] (chk_du_done.west) -- node[yes, above, pos=0.38] {Yes ($c \leftarrow c+1$)} (outer_left_rail |- chk_du_done.west) |- (chk_cycle.west);
+
+  % Inner step flow
+  \draw[line] (chk_du_done) -- node[no, right] {No} (calc_du);
+  \draw[line] (calc_du) -- (before);
+  \draw[line] (before) -- (attempt);
+  \draw[line] (attempt) -- (chk_ok);
+  \draw[line] (chk_ok) -- node[yes, right] {Yes} (update_state);
+  \draw[line] (update_state) -- (after);
+  \draw[line] (after) -- (adapt_ok);
+  \draw[line] (adapt_ok.west) -- (inner_left_rail |- adapt_ok.west) |- (chk_du_done.west);
+
+  % Failure & retry branch (cleanly outside right abort boxes)
+  \draw[line] (chk_ok) -- node[no, above] {No} (chk_adapt);
+  \draw[line] (chk_adapt) -- node[no, above] {No} (abort_fixed);
+  \draw[line] (chk_adapt) -- node[yes, right] {Yes} (cut_factor);
+  \draw[line] (cut_factor) -- (chk_fmin);
+  \draw[line] (chk_fmin) -- node[yes, above] {Yes} (abort_min);
+  \draw[line] (chk_fmin.south) -- ++(0,-0.5cm) -| (right_rail_x |- chk_fmin.south)
+    |- node[pos=0.75, above, font=\sffamily\scriptsize\bfseries, text=AmberEdge, fill=white, inner sep=1.5pt] {Retry same $u_{\text{cum}}$}
+    (calc_du.east);
+  \node[no, below right=0.05cm and 0.12cm of chk_fmin.south] {No};
+
+  % Subtle background group for inner adaptive loop
+  \begin{scope}[on background layer]
+    \node[draw=TealEdge!45, dashed, rounded corners=8pt, fill=TealFill!25,
+          fit=(chk_du_done)(calc_du)(adapt_ok), inner sep=10pt,
+          label={[font=\sffamily\scriptsize\bfseries, text=TealEdge]above right:Inner Adaptive Step Loop (per Cycle $c$)}] {};
+  \end{scope}
+
+  % Footnote
+  \node[note, below=0.8cm of adapt_ok, text width=13.2cm] (legend)
+    {\textbf{Monotonic vs. Cyclic:} Pass \texttt{target\_disps=[0.0, U\_max]} for monotonic pushover, or
+     \texttt{[0.0, U1, -U1, U2, -U2, ...]} for reversed cyclic protocols.
+     In OpenSeesPy-MP (\texttt{\_PARALLEL\_INTERPRETERS}), \texttt{ParallelDisplacementControl} is chosen automatically
+     (never \texttt{DistributedDisplacementControl}).};
+
+  % Centered title banner over full diagram width
+  \coordinate (full_mid) at ($(outer_left_rail)!0.5!(right_rail_x)$);
+  \node[font=\sffamily\footnotesize, text=SlateLine, anchor=south] at (full_mid |- {$(start.north)+(0,0.45cm)$}) (subtitle)
+    {\texttt{opensees\_stko.adaptive.AdaptiveDisplacementControl} (STKO \texttt{template\_dc\_rev.tcl} + auto MPI \texttt{ParallelDisplacementControl})};
+  \node[font=\sffamily\large\bfseries, text=NavyDark, above=0.12cm of subtitle] (title)
+    {AdaptiveDisplacementControl — Cyclic / Pushover Displacement-Control Flowchart};
+
+\end{tikzpicture}
+\end{document}
