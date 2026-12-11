@@ -80,3 +80,11 @@ Testirano 9. prosinca 2026. PBS poslom **`2250139`** (`cpu-test`, `AMD EPYC 7763
 | **Implicitna MUMPS** (`42,573 DOF`, 5 koraka) | `8 MPI × 2 OMP` | `-N ... -E stress strain`, **`-T nsteps 1`** | **`2.614 s`** | **~0.0%** |
 
 **Zaključak:** uz razuman `-T dt` / `-T nsteps` na eksplicitnim analizama i bilo koji `-T` na implicitnim MUMPS analizama, **`MPCORecorder` praktički ne usporava paralelnu analizu na Supeku**.
+
+---
+
+## 4. Brza post-obrada velikih `.mpco` rezultata (Razina 1: `mmap` + paralelni čitač & Razina 2: Parquet + Polars / Rust)
+
+Za brzo čitanje, filtriranje, proračun međukatnih pomaka (IDR), baznih posmičnih sila, histereznih energija i IDA/MSA statistika nad velikim `.part-*.mpco` datotekama i stotinama potresnih zapisa koristi module `opensees_stko.mpco` i `opensees_stko.mpco_polars` (`stko-mpco-export`).
+
+Kompletna dokumentacija, primjeri koda, PBS/SLURM predlošci i izmjereni benchmark rezultati nalaze se u [`hpc/MPCO_FAST_POSTPROCESSING.md`](MPCO_FAST_POSTPROCESSING.md).

@@ -33,16 +33,32 @@ from opensees_stko import (
     MonitorManager,
     MPCORecorderConfig,
     MPCOReader,
+    MPCOExportSpec,
+    MPCOExportRun,
+    MPCOParquetAnalytics,
     SafeModel,
     SafeModelError,
     StoryDriftDef,
     SuiteManifest,
     add_mpco_recorder,
     aggregate_suite,
+    compute_base_shear,
+    compute_drifts_polars,
+    compute_envelopes,
+    compute_envelopes_polars,
+    compute_hysteretic_energy,
+    compute_hysteretic_energy_polars,
+    compute_ida_summary_polars,
+    compute_interstory_drift,
     default_algorithm_fallbacks,
+    discover_suite_runs,
+    export_mpco_to_parquet,
+    export_suite_to_parquet,
     format_suite_summary,
+    join_and_compute_hysteretic_energy_polars,
     plot_suite_summary,
 )
+from opensees_stko.mpco_polars import cli_export
 from opensees_stko.edp_monitor import nlth_edp_aggregate, edp_realtime
 
 
@@ -384,6 +400,335 @@ class TestMPCORecorderAndReader(unittest.TestCase):
                 self.assertAlmostEqual(float(r[0, 0]), -40.0, places=8)
                 self.assertAlmostEqual(float(r[0, 1]), -25.0, places=8)
                 self.assertAlmostEqual(float(r[0, 2]), 0.0, places=8)
+
+    def test_level1_mmap_hyperslab_parallel_elements_drifts_and_energy(self):
+        try:
+            import h5py
+            import numpy as np
+        except ImportError:
+            self.skipTest("h5py/numpy not installed")
+
+        # Build a 2-partition, 3-story synthetic MPCO with 40 steps:
+        # nodes 1 (base), 2 (story 1), 3 (story 2, shared MPI boundary), 4 (roof)
+        # elements 10 (in part-0), 20 (in part-1) with cyclic force & deformation
+        n_steps = 40
+        times_ref = np.linspace(0.0, 3.9, n_steps)
+        # Sinusoidal displacement profile u(z, t) = scale * sin(2*pi*t/2.0)
+        u_s = np.sin(np.pi * times_ref)
+        # Exact analytical bilinear-like loop: F = 100*u + 20*cos(pi*t) ->
+        # integral of F du over one period T=2.0: int 20*cos(pi*t) * pi*cos(pi*t) dt = 20*pi
+        f_e10 = 100.0 * u_s + 20.0 * np.cos(np.pi * times_ref)
+        f_e20 = 50.0 * u_s + 10.0 * np.cos(np.pi * times_ref)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Partition 0: nodes [1, 2, 3] + extra dummy nodes 100..149; element 10
+            # Partition 1: nodes [3, 4] + extra dummy nodes 200..249; element 20
+            p0_nodes = [1, 2, 3] + list(range(100, 150))
+            p1_nodes = [3, 4] + list(range(200, 250))
+
+            for pid, nids, eids, eforce, edisp, compressed in [
+                (0, p0_nodes, [10], f_e10, u_s, False),
+                (1, p1_nodes, [20], f_e20, 0.5 * u_s, True),  # mix contiguous + compressed!
+            ]:
+                p = os.path.join(tmp, f"frame.part-{pid}.mpco")
+                with h5py.File(p, "w") as f:
+                    sg = f.create_group("MODEL_STAGE[1]")
+                    ng = sg.create_group("MODEL/NODES")
+                    ng.create_dataset("ID", data=np.array(nids, dtype=np.int32))
+                    ng.create_dataset("COORDINATES", data=np.zeros((len(nids), 3), dtype=np.float64))
+
+                    dg_disp = sg.create_group("RESULTS/ON_NODES/DISPLACEMENT")
+                    dg_disp.create_dataset("ID", data=np.array(nids, dtype=np.int32).reshape(-1, 1))
+                    ddata = dg_disp.create_group("DATA")
+
+                    dg_rf = sg.create_group("RESULTS/ON_NODES/REACTION_FORCE")
+                    dg_rf.create_dataset("ID", data=np.array(nids, dtype=np.int32).reshape(-1, 1))
+                    rdata = dg_rf.create_group("DATA")
+
+                    # Element results: force & deformation
+                    ef_grp = sg.create_group("RESULTS/ON_ELEMENTS/force/200-zeroLength[0:0]")
+                    ef_grp.attrs["NUM_COLUMNS"] = 2
+                    ef_meta = ef_grp.create_group("META")
+                    ef_meta.create_dataset("COMPONENTS", data="Fx,Fy")
+                    ef_grp.create_dataset("ID", data=np.array(eids, dtype=np.int32).reshape(-1, 1))
+                    ef_data = ef_grp.create_group("DATA")
+
+                    ed_grp = sg.create_group("RESULTS/ON_ELEMENTS/deformation/200-zeroLength[0:0]")
+                    ed_grp.attrs["NUM_COLUMNS"] = 2
+                    ed_meta = ed_grp.create_group("META")
+                    ed_meta.create_dataset("COMPONENTS", data="dx,dy")
+                    ed_grp.create_dataset("ID", data=np.array(eids, dtype=np.int32).reshape(-1, 1))
+                    ed_data = ed_grp.create_group("DATA")
+
+                    kw = {"compression": "gzip"} if compressed else {}
+                    for si, t in enumerate(times_ref):
+                        u_arr = np.zeros((len(nids), 3), dtype=np.float64)
+                        r_arr = np.zeros((len(nids), 3), dtype=np.float64)
+                        for idx_n, nid in enumerate(nids):
+                            if nid == 1:
+                                u_arr[idx_n, 0] = 0.0
+                                r_arr[idx_n, 0] = -100.0 * u_s[si]
+                            elif nid == 2:
+                                u_arr[idx_n, 0] = 0.03 * u_s[si]
+                            elif nid == 3:
+                                u_arr[idx_n, 0] = 0.09 * u_s[si]  # shared boundary node
+                                r_arr[idx_n, 0] = -5.0 * u_s[si]  # summed across p0 & p1
+                            elif nid == 4:
+                                u_arr[idx_n, 0] = 0.18 * u_s[si]
+
+                        ds_u = ddata.create_dataset(f"STEP_{si}", data=u_arr, **kw)
+                        ds_u.attrs["STEP"] = si
+                        ds_u.attrs["TIME"] = t
+
+                        ds_r = rdata.create_dataset(f"STEP_{si}", data=r_arr, **kw)
+                        ds_r.attrs["STEP"] = si
+                        ds_r.attrs["TIME"] = t
+
+                        ds_ef = ef_data.create_dataset(
+                            f"STEP_{si}",
+                            data=np.array([[eforce[si], 0.0]], dtype=np.float64),
+                            **kw,
+                        )
+                        ds_ef.attrs["STEP"] = si
+                        ds_ef.attrs["TIME"] = t
+
+                        ds_ed = ed_data.create_dataset(
+                            f"STEP_{si}",
+                            data=np.array([[edisp[si], 0.0]], dtype=np.float64),
+                            **kw,
+                        )
+                        ds_ed.attrs["STEP"] = si
+                        ds_ed.attrs["TIME"] = t
+
+            mpco_base = os.path.join(tmp, "frame.mpco")
+            with MPCOReader(mpco_base, use_mmap=True) as r_mmap, MPCOReader(mpco_base, use_mmap=False) as r_h5:
+                # 1. Exact equivalence: mmap vs HDF5 hyperslab, unsorted & duplicate tags
+                tags_unsorted = [4, 1, 3, 2, 3]
+                t1, u1 = r_mmap.get_nodal_history("displacement", tags_unsorted, component=0)
+                t2, u2 = r_h5.get_nodal_history("displacement", tags_unsorted, component=0)
+                np.testing.assert_allclose(t1, times_ref, atol=1e-12)
+                np.testing.assert_allclose(u1, u2, atol=1e-14)
+                np.testing.assert_allclose(u1[:, 2], 0.09 * u_s, atol=1e-12)
+                np.testing.assert_allclose(u1[:, 2], u1[:, 4], atol=1e-14)
+
+                # 2. Time window + stride decimation
+                t_win, u_win = r_mmap.get_nodal_history(
+                    "displacement", [2, 4], component=0, t_min=0.5, t_max=2.5, stride=2
+                )
+                self.assertTrue(np.all(t_win >= 0.5) and np.all(t_win <= 2.5))
+                self.assertGreater(len(t_win), 5)
+
+                # 3. Parallel workers=2 matches workers=1 for both AVG & SUM
+                t_par, u_par = r_mmap.get_nodal_history("displacement", [1, 2, 3, 4], component=0, workers=2)
+                t_seq, u_seq = r_mmap.get_nodal_history("displacement", [1, 2, 3, 4], component=0, workers=1)
+                np.testing.assert_allclose(t_par, t_seq, atol=1e-14)
+                np.testing.assert_allclose(u_par, u_seq, atol=1e-14)
+
+                _, rf_par = r_mmap.get_nodal_history("reactionForce", [1, 3], component=0, workers=2)
+                np.testing.assert_allclose(rf_par[:, 1], -10.0 * u_s, atol=1e-12)  # -5 + -5
+
+                # 4. Element headers & element history across partitions
+                headers = r_mmap.element_headers("force")
+                self.assertIn("200-zeroLength[0:0]", headers)
+                self.assertEqual(headers["200-zeroLength[0:0]"]["element_ids"], [10, 20])
+                te, fe = r_mmap.get_element_history("force", [10, 20], component=0, workers=2)
+                _, de = r_mmap.get_element_history("deformation", [10, 20], component=0)
+                np.testing.assert_allclose(te, times_ref, atol=1e-12)
+                np.testing.assert_allclose(fe[:, 0], f_e10, atol=1e-12)
+                np.testing.assert_allclose(fe[:, 1], f_e20, atol=1e-12)
+
+                # 5. Vectorized inter-story drift
+                stories = [
+                    StoryDriftDef("S1", bot_node=1, top_node=2, height=3.0, dof=1),  # max 0.01
+                    StoryDriftDef("S2", bot_node=2, top_node=3, height=3.0, dof=1),  # max 0.02
+                    StoryDriftDef("S3", bot_node=3, top_node=4, height=3.0, dof=1),  # max 0.03
+                ]
+                dr = compute_interstory_drift(r_mmap, stories)
+                self.assertEqual(dr.critical_story, "S3")
+                self.assertAlmostEqual(dr.max_drift, 0.03 * float(np.max(np.abs(u_s))), places=6)
+                self.assertAlmostEqual(float(dr.peak_abs_drift[0]), 0.01 * float(np.max(np.abs(u_s))), places=6)
+
+                # 6. Vectorized hysteretic energy (2 elements simultaneously + 3D multi-DOF check)
+                eh = compute_hysteretic_energy(fe, de, times=te)
+                self.assertEqual(eh.cumulative.shape, (n_steps, 2))
+                self.assertAlmostEqual(float(eh.cumulative[0, 0]), 0.0, places=12)
+                self.assertGreater(float(eh.total[0]), 0.0)
+                # Element 20 has 0.5x force and 0.5x disp -> 0.25x energy of element 10
+                self.assertAlmostEqual(float(eh.total[1]) / float(eh.total[0]), 0.25, places=6)
+
+                # 7. Envelopes with NaN audit & base shear
+                noisy = u_seq[:, 1].copy()
+                noisy[5] = np.nan
+                env = compute_envelopes(noisy, times=t_seq)
+                self.assertEqual(env.nonfinite_count, 1)
+                self.assertTrue(math.isfinite(float(env.abs_max)))
+
+                _, vbase = compute_base_shear(r_mmap, base_nodes=[1], component=0)
+                np.testing.assert_allclose(vbase, 100.0 * u_s, atol=1e-12)
+
+    def test_level2_parquet_etl_and_polars_rust_analytics(self):
+        try:
+            import h5py
+            import numpy as np
+            import polars as pl
+            from polars.testing import assert_frame_equal
+        except ImportError:
+            self.skipTest("h5py/numpy/polars not installed")
+
+        # Create a 6-run IDA suite (2 records x 3 IM levels) with .mpco files
+        n_steps = 30
+        times_ref = np.linspace(0.0, 2.9, n_steps)
+        stories = [
+            StoryDriftDef("S1", bot_node=1, top_node=2, height=3.0, dof=1),
+            StoryDriftDef("S2", bot_node=2, top_node=3, height=3.0, dof=1),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            suite_dir = os.path.join(tmp, "ida_suite")
+            parquet_dir = os.path.join(tmp, "parquet_out")
+            os.makedirs(suite_dir, exist_ok=True)
+            manifest = SuiteManifest(suite_dir, method="ida")
+
+            for rid_str, phase in [("001", 0.0), ("002", 0.4)]:
+                for li, im in enumerate((0.2, 0.5, 1.0)):
+                    subdir = f"rec_{rid_str}_L{li}"
+                    rdir = os.path.join(suite_dir, subdir)
+                    os.makedirs(rdir, exist_ok=True)
+                    manifest.add_run(subdir, im=im, record_id=rid_str, level_index=li, set_name="gm")
+
+                    wave = np.sin(2.0 * np.pi * times_ref / 1.5 + phase)
+                    u1 = np.zeros(n_steps)
+                    u2 = (0.015 * im) * wave
+                    u3 = (0.045 * im) * wave
+                    force_el = 200.0 * u2 + (15.0 * im) * np.cos(2.0 * np.pi * times_ref / 1.5 + phase)
+
+                    p = os.path.join(rdir, "model.mpco")
+                    with h5py.File(p, "w") as f:
+                        sg = f.create_group("MODEL_STAGE[1]")
+                        ng = sg.create_group("MODEL/NODES")
+                        ng.create_dataset("ID", data=np.array([1, 2, 3], dtype=np.int32))
+                        ng.create_dataset("COORDINATES", data=np.zeros((3, 3), dtype=np.float64))
+
+                        dg = sg.create_group("RESULTS/ON_NODES/DISPLACEMENT")
+                        dg.create_dataset("ID", data=np.array([1, 2, 3], dtype=np.int32).reshape(-1, 1))
+                        dd = dg.create_group("DATA")
+
+                        rg = sg.create_group("RESULTS/ON_NODES/REACTION_FORCE")
+                        rg.create_dataset("ID", data=np.array([1, 2, 3], dtype=np.int32).reshape(-1, 1))
+                        rd = rg.create_group("DATA")
+
+                        ef = sg.create_group("RESULTS/ON_ELEMENTS/force/200-zeroLength[0:0]")
+                        ef.attrs["NUM_COLUMNS"] = 1
+                        ef.create_dataset("ID", data=np.array([10], dtype=np.int32).reshape(-1, 1))
+                        efd = ef.create_group("DATA")
+
+                        ed = sg.create_group("RESULTS/ON_ELEMENTS/deformation/200-zeroLength[0:0]")
+                        ed.attrs["NUM_COLUMNS"] = 1
+                        ed.create_dataset("ID", data=np.array([10], dtype=np.int32).reshape(-1, 1))
+                        edd = ed.create_group("DATA")
+
+                        for si, t in enumerate(times_ref):
+                            ds_u = dd.create_dataset(
+                                f"STEP_{si}",
+                                data=np.array([[u1[si], 0.0], [u2[si], 0.0], [u3[si], 0.0]], dtype=np.float64),
+                            )
+                            ds_u.attrs["STEP"] = si
+                            ds_u.attrs["TIME"] = t
+
+                            ds_r = rd.create_dataset(
+                                f"STEP_{si}",
+                                data=np.array([[-force_el[si], 0.0], [0.0, 0.0], [0.0, 0.0]], dtype=np.float64),
+                            )
+                            ds_r.attrs["STEP"] = si
+                            ds_r.attrs["TIME"] = t
+
+                            ds_f = efd.create_dataset(f"STEP_{si}", data=np.array([[force_el[si]]], dtype=np.float64))
+                            ds_f.attrs["STEP"] = si
+                            ds_f.attrs["TIME"] = t
+
+                            ds_d = edd.create_dataset(f"STEP_{si}", data=np.array([[u2[si]]], dtype=np.float64))
+                            ds_d.attrs["STEP"] = si
+                            ds_d.attrs["TIME"] = t
+
+            manifest.save()
+
+            # 1. Discover & export entire suite in parallel to ZSTD Parquet
+            runs = discover_suite_runs(suite_dir, mpco_filename="model.mpco")
+            self.assertEqual(len(runs), 6)
+            spec = MPCOExportSpec(
+                nodal_results=("displacement", "reactionForce"),
+                node_tags=[1, 2, 3],
+                element_results=("force", "deformation"),
+                element_tags=[10],
+                stories=stories,
+                base_nodes=[1],
+                float_dtype="float64",
+            )
+            suite_meta = export_suite_to_parquet(runs, parquet_dir, spec, workers=2)
+            self.assertEqual(suite_meta["n_runs"], 6)
+            self.assertIn("nodal_DISPLACEMENT", suite_meta["tables"])
+            self.assertIn("drifts", suite_meta["tables"])
+            self.assertIn("base_shear", suite_meta["tables"])
+
+            # 2. Verify Polars (Rust) lazy analytics match Level-1 NumPy to machine precision
+            ana = MPCOParquetAnalytics(parquet_dir)
+            self.assertIn("elem_force", ana.tables())
+
+            # Compare precomputed drifts vs on-the-fly Polars drifts from nodal_DISPLACEMENT
+            drifts_pre = ana.drifts(streaming=True).sort(["record_id", "story", "step"])
+            drifts_dyn = ana.drifts(stories=stories, streaming=True).sort(["record_id", "story", "step"])
+            np.testing.assert_allclose(
+                drifts_pre["drift"].to_numpy(),
+                drifts_dyn["drift"].to_numpy(),
+                atol=1e-14,
+            )
+
+            # Compare eager vs streaming execution via polars.testing.assert_frame_equal
+            env_stream = ana.drift_envelopes(streaming=True).sort(["record_id", "story"])
+            env_eager = ana.drift_envelopes(streaming=False).sort(["record_id", "story"])
+            assert_frame_equal(env_stream, env_eager)
+
+            # Verify hysteretic energy in Polars matches Level-1 NumPy compute_hysteretic_energy
+            eh_pl = ana.hysteretic_energy(summary_only=True, streaming=True)
+            row_001_L2 = eh_pl.filter(pl.col("record_id") == "rec_001_L2")
+            self.assertEqual(row_001_L2.height, 1)
+            with MPCOReader(os.path.join(suite_dir, "rec_001_L2", "model.mpco")) as r_chk:
+                _, f_chk = r_chk.get_element_history("force", 10, component=0)
+                _, d_chk = r_chk.get_element_history("deformation", 10, component=0)
+                eh_np = compute_hysteretic_energy(f_chk, d_chk)
+            self.assertAlmostEqual(
+                float(row_001_L2["hysteretic_energy_residual"][0]),
+                float(eh_np.total),
+                places=10,
+            )
+
+            # Verify IDA per-IM statistical summary (median, p16, p84, collapse probability)
+            max_idr_per_run = (
+                env_stream.group_by(["record_id", "im"])
+                .agg(pl.col("drift_abs_max").max().alias("max_idr"))
+            )
+            ida = ana.ida_summary(max_idr_per_run, edp_col="max_idr", collapse_limit=0.008)
+            self.assertEqual(ida.height, 3)  # 3 IM levels: 0.2, 0.5, 1.0
+            self.assertEqual(ida["n_records"].to_list(), [2, 2, 2])
+            self.assertAlmostEqual(float(ida["p_collapse"][0]), 0.0, places=6)   # IM=0.2 -> max_idr ~0.002
+            self.assertAlmostEqual(float(ida["p_collapse"][2]), 1.0, places=6)   # IM=1.0 -> max_idr ~0.010 >= 0.008
+
+            # 3. Verify CLI stko-mpco-export end-to-end (--input & --suite-dir + --float32)
+            cli_out = os.path.join(tmp, "cli_single")
+            rc = cli_export([
+                "--input", os.path.join(suite_dir, "rec_001_L0", "model.mpco"),
+                "--out", cli_out,
+                "--nodes", "1-3",
+                "--nodal", "displacement",
+                "--float32",
+                "--record-id", "001",
+                "--im", "0.2",
+            ])
+            self.assertEqual(rc, 0)
+            df_cli = pl.read_parquet(os.path.join(cli_out, "nodal_DISPLACEMENT.parquet"))
+            self.assertEqual(df_cli.schema["record_id"], pl.String)
+            self.assertEqual(df_cli["record_id"][0], "001")  # leading zeros preserved!
+            self.assertEqual(df_cli.schema["c0"], pl.Float32)
 
 
 class TestSafeModelAndTypeStubs(unittest.TestCase):

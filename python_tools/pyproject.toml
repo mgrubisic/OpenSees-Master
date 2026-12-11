@@ -12,14 +12,16 @@ dependencies = []
 
 [project.optional-dependencies]
 hdf5 = ["h5py>=3.0", "numpy>=1.20"]
+fast = ["h5py>=3.0", "numpy>=1.20", "polars>=1.0"]
 plot = ["matplotlib>=3.5", "numpy>=1.20"]
 mpi = ["mpi4py>=3.1"]
 gui = ["PySide6>=6.4", "matplotlib>=3.5", "numpy>=1.20"]
-all = ["h5py>=3.0", "numpy>=1.20", "matplotlib>=3.5", "mpi4py>=3.1"]
+all = ["h5py>=3.0", "numpy>=1.20", "polars>=1.0", "matplotlib>=3.5", "mpi4py>=3.1"]
 
 [project.scripts]
 stko-edp-monitor = "opensees_stko.edp_monitor.STKOEdpMonitorMain:run"
 stko-edp-aggregate = "opensees_stko.edp_observer:cli_aggregate"
+stko-mpco-export = "opensees_stko.mpco_polars:cli_export"
 
 [tool.setuptools.packages.find]
 where = ["."]
