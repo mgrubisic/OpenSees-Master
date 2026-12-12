@@ -59,6 +59,7 @@ from __future__ import annotations
 import concurrent.futures
 import glob
 import mmap
+import multiprocessing
 import os
 import re
 import sys
@@ -1181,7 +1182,10 @@ class MPCOReader:
                 (p, sg, h5_name, tags, t_min, t_max, stride, eff_mmap)
                 for p in self.files
             ]
-            with concurrent.futures.ProcessPoolExecutor(max_workers=n_workers) as ex:
+            with concurrent.futures.ProcessPoolExecutor(
+                max_workers=n_workers,
+                mp_context=multiprocessing.get_context("spawn"),
+            ) as ex:
                 for res in ex.map(_read_partition_nodal_worker, tasks):
                     if res is not None:
                         part_results.append(res)
@@ -1410,7 +1414,10 @@ class MPCOReader:
                 (p, sg, result_name, header, tags, t_min, t_max, stride, eff_mmap)
                 for p in self.files
             ]
-            with concurrent.futures.ProcessPoolExecutor(max_workers=n_workers) as ex:
+            with concurrent.futures.ProcessPoolExecutor(
+                max_workers=n_workers,
+                mp_context=multiprocessing.get_context("spawn"),
+            ) as ex:
                 for part_list in ex.map(_read_partition_element_worker, tasks):
                     chunks.extend(part_list)
         else:

@@ -45,6 +45,7 @@ import concurrent.futures
 import datetime
 import glob
 import json
+import multiprocessing
 import os
 import re
 import sys
@@ -606,7 +607,10 @@ def export_suite_to_parquet(
     results: List[Dict[str, Any]] = []
 
     if n_workers > 1 and len(runs) > 1:
-        with concurrent.futures.ProcessPoolExecutor(max_workers=n_workers) as ex:
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=n_workers,
+            mp_context=multiprocessing.get_context("spawn"),
+        ) as ex:
             results = list(ex.map(_export_suite_run_worker, tasks))
     else:
         for t in tasks:
