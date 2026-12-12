@@ -198,10 +198,11 @@ with MPCOReader("results/building.mpco", use_mmap=True) as reader:
     # Boundary nodes across partitions are automatically averaged for disp and summed for reactions!
 ```
 
-### 5.2 High-Speed Post-Processing (Level 1 `mmap` + Level 2 Parquet / Polars Rust)
+### 5.2 High-Speed Post-Processing (Level 1 `mmap` · Level 2 Parquet/Polars · Level 3 Rust `mpco_fast`)
 
 * **Level 1 (`opensees_stko.mpco`)**: zero-copy `mmap` row-selective reads via `H5Dget_offset`, multi-process partition reading (`workers="auto"`), element result extraction (`get_element_history`), and vectorized `compute_interstory_drift`, `compute_hysteretic_energy`, `compute_envelopes`, and `compute_base_shear`.
 * **Level 2 (`opensees_stko.mpco_polars`, CLI `stko-mpco-export`)**: parallel `MPCO -> ZSTD Parquet` ETL across single runs or multi-record IDA/MSA suites (`export_mpco_to_parquet`, `export_suite_to_parquet`) + lazy/streaming **Polars (Rust)** queries (`MPCOParquetAnalytics`, `compute_drifts_polars`, `compute_hysteretic_energy_polars`, `compute_envelopes_polars`, `compute_ida_summary_polars`).
+* **Level 3 (`python_tools/mpco_fast/`, Rust + `PyO3` + `memmap2` + `rayon`)**: optional native Rust extension automatically used by `MPCOReader(..., backend="auto")` (`pip install --no-deps --no-build-isolation python_tools/mpco_fast` or `bash hpc/build_mpco_fast.sh`) for GIL-free parallel multi-partition reads, low-RAM streaming all-node envelopes (`get_nodal_envelopes`), and parallel 3D hysteretic energy & drift kernels.
 
 Install with `pip install -e "python_tools[fast]"` and see [`hpc/MPCO_FAST_POSTPROCESSING.md`](MPCO_FAST_POSTPROCESSING.md) for complete examples, PBS/SLURM scripts, and measured benchmarks.
 

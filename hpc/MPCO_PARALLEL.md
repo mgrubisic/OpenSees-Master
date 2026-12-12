@@ -83,8 +83,8 @@ Testirano 9. prosinca 2026. PBS poslom **`2250139`** (`cpu-test`, `AMD EPYC 7763
 
 ---
 
-## 4. Brza post-obrada velikih `.mpco` rezultata (Razina 1: `mmap` + paralelni čitač & Razina 2: Parquet + Polars / Rust)
+## 4. Brza post-obrada velikih `.mpco` rezultata (Razina 1: `mmap` · Razina 2: Parquet + Polars · Razina 3: Rust `mpco_fast`)
 
-Za brzo čitanje, filtriranje, proračun međukatnih pomaka (IDR), baznih posmičnih sila, histereznih energija i IDA/MSA statistika nad velikim `.part-*.mpco` datotekama i stotinama potresnih zapisa koristi module `opensees_stko.mpco` i `opensees_stko.mpco_polars` (`stko-mpco-export`).
+Za brzo čitanje, filtriranje, proračun međukatnih pomaka (IDR), baznih posmičnih sila, histereznih energija, *low-RAM* globalnih ovojnica i IDA/MSA statistika nad velikim `.part-*.mpco` datotekama i stotinama potresnih zapisa koristi module `opensees_stko.mpco`, `opensees_stko.mpco_polars` (`stko-mpco-export`) i nativni Rust ubrzivač `mpco_fast` (`hpc/build_mpco_fast.sh`).
 
 Kompletna dokumentacija, primjeri koda, PBS/SLURM predlošci i izmjereni benchmark rezultati nalaze se u [`hpc/MPCO_FAST_POSTPROCESSING.md`](MPCO_FAST_POSTPROCESSING.md).

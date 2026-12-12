@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "mpco-fast"
+version = "0.1.0"
+description = "Level-3 Rust (PyO3 + memmap2 + rayon) zero-copy parallel backend for OpenSees MPCORecorder (.mpco) post-processing"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.20"]
+
+[tool.maturin]
+features = ["pyo3/extension-module"]
+module-name = "mpco_fast"

@@ -61,8 +61,29 @@ import glob
 import mmap
 import os
 import re
+import sys
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+
+# Optional Level-3 Rust (PyO3 + memmap2 + rayon) backend
+try:
+    import mpco_fast as _mpco_fast
+
+    HAS_RUST_BACKEND: bool = True
+except ImportError:
+    _mpco_fast = None
+    HAS_RUST_BACKEND = False
+
+
+def mpco_fast_info() -> Dict[str, Any]:
+    """Return status and thread count of the optional Level-3 Rust ``mpco_fast`` backend."""
+    if not HAS_RUST_BACKEND or _mpco_fast is None:
+        return {"available": False, "version": None, "rayon_threads": 0}
+    return {
+        "available": True,
+        "version": getattr(_mpco_fast, "__version__", "unknown"),
+        "rayon_threads": int(_mpco_fast.num_threads()),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -721,7 +742,13 @@ class MPCOReader:
             )
     """
 
-    def __init__(self, path_or_base: str, *, use_mmap: bool = True) -> None:
+    def __init__(
+        self,
+        path_or_base: str,
+        *,
+        use_mmap: bool = True,
+        backend: str = "auto",
+    ) -> None:
         try:
             import h5py
             import numpy as np
@@ -729,13 +756,22 @@ class MPCOReader:
             raise ImportError(
                 "MPCOReader requires 'h5py' and 'numpy'. Install via: pip install h5py numpy"
             ) from exc
+        if backend not in ("auto", "rust", "python"):
+            raise ValueError(f"backend must be 'auto', 'rust', or 'python', got {backend!r}")
+        if backend == "rust" and not HAS_RUST_BACKEND:
+            raise ImportError(
+                "backend='rust' requested, but 'mpco_fast' is not installed. "
+                "Build via: pip install --no-build-isolation python_tools/mpco_fast"
+            )
         self._h5py = h5py
         self._np = np
         self.use_mmap: bool = bool(use_mmap)
+        self.backend: str = backend
         self.files: List[str] = _discover_mpco_files(path_or_base)
         self._handles = [h5py.File(p, "r") for p in self.files]
         self._mm_fhs: List[Optional[Any]] = []
         self._mmaps: List[Optional[mmap.mmap]] = []
+        self._rust_mmaps: List[Optional[Any]] = []
         self._index_cache: Dict[Tuple[int, str], _DatasetGroupIndex] = {}
 
         for p in self.files:
@@ -750,11 +786,26 @@ class MPCOReader:
                 else:
                     self._mm_fhs.append(fh)
                     self._mmaps.append(mm)
+                if HAS_RUST_BACKEND and _mpco_fast is not None and self.backend in ("auto", "rust"):
+                    try:
+                        self._rust_mmaps.append(_mpco_fast.MappedFile(p))
+                    except Exception:
+                        self._rust_mmaps.append(None)
+                else:
+                    self._rust_mmaps.append(None)
             else:
                 self._mm_fhs.append(None)
                 self._mmaps.append(None)
+                self._rust_mmaps.append(None)
 
     def close(self) -> None:
+        for rmm in self._rust_mmaps:
+            if rmm is not None:
+                try:
+                    rmm.close()
+                except Exception:
+                    pass
+        self._rust_mmaps.clear()
         for mm in self._mmaps:
             if mm is not None:
                 try:
@@ -902,6 +953,111 @@ class MPCOReader:
     def _resolve_nodal_result_name(self, result_name: str) -> str:
         return _resolve_nodal_result_name(result_name)
 
+    def _should_try_rust(self, eff_mmap: bool, backend: Optional[str]) -> bool:
+        b = self.backend if backend is None else backend
+        if b not in ("auto", "rust", "python"):
+            raise ValueError(f"backend must be 'auto', 'rust', or 'python', got {b!r}")
+        if b == "rust" and not HAS_RUST_BACKEND:
+            raise ImportError(
+                "backend='rust' requested, but 'mpco_fast' is not installed. "
+                "Build via: pip install --no-build-isolation python_tools/mpco_fast"
+            )
+        return eff_mmap and HAS_RUST_BACKEND and (_mpco_fast is not None) and (b in ("auto", "rust"))
+
+    def _rust_file_arg(self, part_idx: int) -> Any:
+        if part_idx < len(self._rust_mmaps) and self._rust_mmaps[part_idx] is not None:
+            return self._rust_mmaps[part_idx]
+        return self.files[part_idx]
+
+    def _prepare_rust_multipart_plan(
+        self,
+        entries: List[Tuple[Any, _DatasetGroupIndex, Any, List[int], List[int]]],
+    ) -> Optional[Tuple[Any, Any, Dict[str, Any]]]:
+        """Validate & assemble arguments for ``mpco_fast.*_multipart`` if all parts are mmap-eligible.
+
+        *entries* is a list of ``(file_or_mmap, idx, step_positions, src_rows, out_cols)``.
+        Returns ``(sorted_steps, times, rust_kwargs)`` or ``None`` if any selected step
+        is compressed/chunked or non-little-endian (triggering seamless Python fallback).
+        """
+        np = self._np
+        if not entries:
+            return None
+
+        # Validate dtype endianness & contiguous byte offsets for all selected steps
+        first_dtype = entries[0][1].dtype
+        if first_dtype.kind != "f" or first_dtype.itemsize not in (4, 8):
+            return None
+        if first_dtype.byteorder == ">" or (first_dtype.byteorder == "=" and sys.byteorder != "little"):
+            return None
+        is_f32 = first_dtype.itemsize == 4
+        ncomp = entries[0][1].ncomp
+
+        # Fast-path: check whether all partitions share identical step_ids (true in 99% of runs)
+        ref_idx0, ref_pos0 = entries[0][1], entries[0][2]
+        ref_sids = ref_idx0.step_ids[ref_pos0]
+        all_aligned = True
+        for _, idx, pos, src_rows, _ in entries:
+            if idx.ncomp != ncomp or idx.dtype != first_dtype:
+                return None
+            if len(pos) > 0 and src_rows:
+                if np.any(idx.offsets[pos] < 0):
+                    return None
+            if all_aligned and not np.array_equal(idx.step_ids[pos], ref_sids):
+                all_aligned = False
+
+        if all_aligned:
+            sorted_steps = ref_sids
+            times = ref_idx0.times[ref_pos0]
+            arange_steps = np.arange(len(sorted_steps), dtype=np.int64)
+            step_to_gs = None
+        else:
+            step_time_map: Dict[int, float] = {}
+            for _, idx, pos, _, _ in entries:
+                for p_i in pos.tolist():
+                    sid = int(idx.step_ids[p_i])
+                    if sid not in step_time_map:
+                        step_time_map[sid] = float(idx.times[p_i])
+            sorted_steps = np.array(sorted(step_time_map.keys()), dtype=np.int64)
+            times = np.array([step_time_map[int(s)] for s in sorted_steps.tolist()], dtype=np.float64)
+            step_to_gs = {int(s): i for i, s in enumerate(sorted_steps.tolist())}
+            arange_steps = None
+
+        file_handles: List[Any] = []
+        offsets_list: List[Any] = []
+        n_rows_list: List[Any] = []
+        src_rows_list: List[Any] = []
+        out_cols_list: List[Any] = []
+        step_maps_list: List[Any] = []
+
+        for fhandle, idx, pos, src_rows, out_cols in entries:
+            if not src_rows or len(pos) == 0:
+                continue
+            file_handles.append(fhandle)
+            offsets_list.append(np.ascontiguousarray(idx.offsets[pos], dtype=np.int64))
+            n_rows_arr = np.array([idx.shapes[p_i][0] for p_i in pos.tolist()], dtype=np.int64)
+            n_rows_list.append(n_rows_arr)
+            src_rows_list.append(np.asarray(src_rows, dtype=np.int64))
+            out_cols_list.append(np.asarray(out_cols, dtype=np.int64))
+            if all_aligned:
+                step_maps_list.append(arange_steps)
+            else:
+                step_maps_list.append(
+                    np.array([step_to_gs[int(idx.step_ids[p_i])] for p_i in pos.tolist()], dtype=np.int64)
+                )
+
+        kwargs = {
+            "file_paths": file_handles,
+            "offsets_list": offsets_list,
+            "n_rows_list": n_rows_list,
+            "n_comp": ncomp,
+            "src_rows_list": src_rows_list,
+            "out_cols_list": out_cols_list,
+            "step_row_maps_list": step_maps_list,
+            "n_total_steps": len(sorted_steps),
+            "is_f32": is_f32,
+        }
+        return sorted_steps, times, kwargs
+
     def get_nodal_history(
         self,
         result_name: str,
@@ -915,6 +1071,7 @@ class MPCOReader:
         stride: int = 1,
         workers: Union[int, str] = 1,
         use_mmap: Optional[bool] = None,
+        backend: Optional[str] = None,
         return_steps: bool = False,
     ) -> Union[Tuple[Any, Any], Tuple[Any, Any, Any]]:
         """Extract nodal result time history across single or multi-part ``.mpco`` files.
@@ -974,6 +1131,47 @@ class MPCOReader:
             op = boundary_reduce
         else:
             raise ValueError("boundary_reduce must be 'auto', 'avg', or 'sum'")
+
+        # Level-3 Rust (PyO3 + memmap2 + rayon) fast path across ALL partitions in one call
+        if self._should_try_rust(eff_mmap, backend):
+            rpath = f"{sg}/RESULTS/ON_NODES/{h5_name}"
+            rust_entries: List[Tuple[str, _DatasetGroupIndex, Any, List[int], List[int]]] = []
+            for pi in range(len(self._handles)):
+                idx = self._get_group_index(pi, rpath)
+                if idx is None or len(idx.step_ids) == 0:
+                    continue
+                pos = _select_step_indices(idx.times, np, t_min, t_max, stride)
+                local_pairs = [(j, idx.row_map[t]) for j, t in enumerate(tags) if t in idx.row_map]
+                out_cols = [p[0] for p in local_pairs]
+                src_rows = [p[1] for p in local_pairs]
+                rust_entries.append((self._rust_file_arg(pi), idx, pos, src_rows, out_cols))
+
+            if not rust_entries:
+                raise KeyError(f"No data found for nodal result '{h5_name}' in {sg}")
+
+            plan = self._prepare_rust_multipart_plan(rust_entries)
+            if plan is not None:
+                sorted_steps, times, rkw = plan
+                acc = _mpco_fast.read_multipart_mmap(
+                    rkw["file_paths"],
+                    rkw["offsets_list"],
+                    rkw["n_rows_list"],
+                    rkw["n_comp"],
+                    rkw["src_rows_list"],
+                    rkw["out_cols_list"],
+                    rkw["step_row_maps_list"],
+                    rkw["n_total_steps"],
+                    len(tags),
+                    reduce_op=op,
+                    is_f32=rkw["is_f32"],
+                )
+                if component is not None:
+                    acc = acc[:, :, int(component)]
+                if scalar_node:
+                    acc = acc[:, 0]
+                if return_steps:
+                    return sorted_steps, times, acc
+                return times, acc
 
         n_workers = _resolve_workers(workers, len(self.files))
         part_results: List[Tuple[Any, Any, List[int], Any, int]] = []
@@ -1071,6 +1269,7 @@ class MPCOReader:
         stride: int = 1,
         workers: Union[int, str] = 1,
         use_mmap: Optional[bool] = None,
+        backend: Optional[str] = None,
         return_steps: bool = False,
     ) -> Union[Tuple[Any, Any], Tuple[Any, Any, Any]]:
         """Extract element result time history across single or multi-part ``.mpco`` files.
@@ -1140,6 +1339,68 @@ class MPCOReader:
         else:
             scalar_elem = isinstance(elem_tags, (int, np.integer))
             tags = [int(elem_tags)] if scalar_elem else [int(t) for t in elem_tags]
+
+        # Level-3 Rust (PyO3 + memmap2 + rayon) fast path for element histories
+        if self._should_try_rust(eff_mmap, backend):
+            base = f"{sg}/RESULTS/ON_ELEMENTS/{result_name}"
+            rust_entries: List[Tuple[str, _DatasetGroupIndex, Any, List[int], List[int]]] = []
+            found_ncomps = set()
+            found_headers_info = set()
+            for pi, h in enumerate(self._handles):
+                if base not in h:
+                    continue
+                parent = h[base]
+                hnames = [header] if header is not None else sorted(parent.keys())
+                for hname in hnames:
+                    if hname not in parent:
+                        continue
+                    rpath = f"{base}/{hname}"
+                    idx = self._get_group_index(pi, rpath)
+                    if idx is None or len(idx.step_ids) == 0:
+                        continue
+                    local_pairs = [(j, idx.row_map[t]) for j, t in enumerate(tags) if t in idx.row_map]
+                    if not local_pairs:
+                        continue
+                    pos = _select_step_indices(idx.times, np, t_min, t_max, stride)
+                    out_cols = [p[0] for p in local_pairs]
+                    src_rows = [p[1] for p in local_pairs]
+                    found_ncomps.add(idx.ncomp)
+                    found_headers_info.add(f"{hname} ({idx.ncomp} cols)")
+                    rust_entries.append((self._rust_file_arg(pi), idx, pos, src_rows, out_cols))
+
+            if not rust_entries:
+                raise KeyError(
+                    f"None of the requested element tags {tags[:10]} found under '{result_name}' in {sg}"
+                )
+            if len(found_ncomps) > 1:
+                raise ValueError(
+                    f"Requested elements span headers with differing column counts: "
+                    f"{sorted(found_headers_info)}. Specify header=... or query each element type separately."
+                )
+
+            plan = self._prepare_rust_multipart_plan(rust_entries)
+            if plan is not None:
+                sorted_steps, times, rkw = plan
+                out = _mpco_fast.read_multipart_mmap(
+                    rkw["file_paths"],
+                    rkw["offsets_list"],
+                    rkw["n_rows_list"],
+                    rkw["n_comp"],
+                    rkw["src_rows_list"],
+                    rkw["out_cols_list"],
+                    rkw["step_row_maps_list"],
+                    rkw["n_total_steps"],
+                    len(tags),
+                    reduce_op="overwrite",
+                    is_f32=rkw["is_f32"],
+                )
+                if component is not None:
+                    out = out[:, :, int(component)]
+                if scalar_elem:
+                    out = out[:, 0]
+                if return_steps:
+                    return sorted_steps, times, out
+                return times, out
 
         n_workers = _resolve_workers(workers, len(self.files))
         chunks: List[Tuple[str, Any, Any, List[int], Any, int]] = []
@@ -1219,6 +1480,127 @@ class MPCOReader:
         if return_steps:
             return sorted_steps, times, out
         return times, out
+
+    def get_nodal_envelopes(
+        self,
+        result_name: str,
+        node_tags: Optional[Union[int, Sequence[int]]] = None,
+        *,
+        stage: Optional[int] = None,
+        component: Optional[int] = None,
+        boundary_reduce: str = "auto",
+        t_min: Optional[float] = None,
+        t_max: Optional[float] = None,
+        stride: int = 1,
+        workers: Union[int, str] = 1,
+        use_mmap: Optional[bool] = None,
+        backend: Optional[str] = None,
+    ) -> Tuple[Any, "EnvelopeResult"]:
+        """Compute nodal envelopes across single or multi-part ``.mpco`` files.
+
+        When the Level-3 Rust ``mpco_fast`` backend is active, computes envelopes
+        in a **single low-RAM streaming pass** directly from memory-mapped ``.mpco``
+        files without ever allocating the full ``(n_steps, n_nodes, n_comp)`` tensor!
+        """
+        np = self._np
+        sg = self._resolve_stage(stage)
+        h5_name = _resolve_nodal_result_name(result_name)
+        eff_mmap = self.use_mmap if use_mmap is None else bool(use_mmap)
+
+        if node_tags is None:
+            all_ids, _ = self.nodes(stage=stage)
+            scalar_node = False
+            tags = [int(t) for t in all_ids.tolist()]
+        else:
+            scalar_node = isinstance(node_tags, (int, np.integer))
+            tags = [int(node_tags)] if scalar_node else [int(t) for t in node_tags]
+
+        if boundary_reduce == "auto":
+            op = "sum" if h5_name in _SUM_H5_NODAL_RESULTS else "avg"
+        elif boundary_reduce in ("avg", "sum"):
+            op = boundary_reduce
+        else:
+            raise ValueError("boundary_reduce must be 'auto', 'avg', or 'sum'")
+
+        if self._should_try_rust(eff_mmap, backend):
+            rpath = f"{sg}/RESULTS/ON_NODES/{h5_name}"
+            rust_entries: List[Tuple[str, _DatasetGroupIndex, Any, List[int], List[int]]] = []
+            for pi in range(len(self._handles)):
+                idx = self._get_group_index(pi, rpath)
+                if idx is None or len(idx.step_ids) == 0:
+                    continue
+                pos = _select_step_indices(idx.times, np, t_min, t_max, stride)
+                local_pairs = [(j, idx.row_map[t]) for j, t in enumerate(tags) if t in idx.row_map]
+                out_cols = [p[0] for p in local_pairs]
+                src_rows = [p[1] for p in local_pairs]
+                rust_entries.append((self._rust_file_arg(pi), idx, pos, src_rows, out_cols))
+
+            if not rust_entries:
+                raise KeyError(f"No data found for nodal result '{h5_name}' in {sg}")
+
+            plan = self._prepare_rust_multipart_plan(rust_entries)
+            if plan is not None and len(plan[0]) > 0 and len(tags) > 0:
+                _, times, rkw = plan
+                vmax, vmin, abs_max, residual, idx_abs, nonfinite = _mpco_fast.envelopes_mmap_multipart(
+                    rkw["file_paths"],
+                    rkw["offsets_list"],
+                    rkw["n_rows_list"],
+                    rkw["n_comp"],
+                    rkw["src_rows_list"],
+                    rkw["out_cols_list"],
+                    rkw["step_row_maps_list"],
+                    rkw["n_total_steps"],
+                    len(tags),
+                    reduce_op=op,
+                    is_f32=rkw["is_f32"],
+                )
+                t_at_abs = times[idx_abs]
+                all_nan = ~np.isfinite(abs_max)
+                if np.any(all_nan):
+                    t_at_abs = np.where(all_nan, np.nan, t_at_abs)
+
+                if component is not None:
+                    c = int(component)
+                    vmax = vmax[:, c]
+                    vmin = vmin[:, c]
+                    abs_max = abs_max[:, c]
+                    residual = residual[:, c]
+                    idx_abs = idx_abs[:, c]
+                    t_at_abs = t_at_abs[:, c]
+                if scalar_node:
+                    vmax = vmax[0]
+                    vmin = vmin[0]
+                    abs_max = abs_max[0]
+                    residual = residual[0]
+                    idx_abs = idx_abs[0]
+                    t_at_abs = t_at_abs[0]
+
+                return times, EnvelopeResult(
+                    max=vmax,
+                    min=vmin,
+                    abs_max=abs_max,
+                    residual=residual,
+                    idx_at_abs_max=idx_abs,
+                    t_at_abs_max=t_at_abs,
+                    n_steps=int(len(times)),
+                    nonfinite_count=int(nonfinite),
+                )
+
+        # Fallback: Level-1 extraction + NumPy compute_envelopes
+        times, vals = self.get_nodal_history(
+            result_name,
+            node_tags,
+            stage=stage,
+            component=component,
+            boundary_reduce=boundary_reduce,
+            t_min=t_min,
+            t_max=t_max,
+            stride=stride,
+            workers=workers,
+            use_mmap=use_mmap,
+            backend="python",
+        )
+        return times, compute_envelopes(vals, times=times)
 
 
 # ---------------------------------------------------------------------------
@@ -1400,28 +1782,42 @@ def compute_interstory_drift(
 
     n_steps = disp.shape[0]
     n_stories = len(specs)
-    drifts = np.empty((n_steps, n_stories), dtype=np.float64)
-
-    for si, (name, bot, top, height, comp) in enumerate(specs):
+    names = tuple(s[0] for s in specs)
+    for name, _, _, _, comp in specs:
         if comp >= disp.shape[2]:
             raise IndexError(
                 f"Story '{name}' requested component {comp} (dof {comp + 1}), "
                 f"but '{result_name}' has only {disp.shape[2]} component(s)."
             )
-        drifts[:, si] = (disp[:, node_to_col[top], comp] - disp[:, node_to_col[bot], comp]) / height
 
-    env = compute_envelopes(drifts, times=times)
-    peak_abs = np.asarray(env.abs_max, dtype=np.float64)
+    if HAS_RUST_BACKEND and _mpco_fast is not None and reader.backend != "python":
+        disp_c = np.ascontiguousarray(disp, dtype=np.float64)
+        bot_cols = np.array([node_to_col[b] for _, b, _, _, _ in specs], dtype=np.int64)
+        top_cols = np.array([node_to_col[t] for _, _, t, _, _ in specs], dtype=np.int64)
+        heights = np.array([h for _, _, _, h, _ in specs], dtype=np.float64)
+        comp_idx = np.array([c for _, _, _, _, c in specs], dtype=np.int64)
+        drifts, peak_abs, idx_abs, residual = _mpco_fast.interstory_drifts_f64(
+            disp_c, bot_cols, top_cols, heights, comp_idx
+        )
+        peak_time = np.where(np.isfinite(peak_abs), times[idx_abs], np.nan)
+    else:
+        drifts = np.empty((n_steps, n_stories), dtype=np.float64)
+        for si, (_, bot, top, height, comp) in enumerate(specs):
+            drifts[:, si] = (disp[:, node_to_col[top], comp] - disp[:, node_to_col[bot], comp]) / height
+        env = compute_envelopes(drifts, times=times)
+        peak_abs = np.asarray(env.abs_max, dtype=np.float64)
+        peak_time = np.asarray(env.t_at_abs_max, dtype=np.float64)
+        residual = np.asarray(env.residual, dtype=np.float64)
+
     crit_idx = int(np.nanargmax(peak_abs)) if np.any(np.isfinite(peak_abs)) else 0
-    names = tuple(s[0] for s in specs)
 
     return StoryDriftResult(
         times=times,
         story_names=names,
         drifts=drifts,
         peak_abs_drift=peak_abs,
-        peak_time=np.asarray(env.t_at_abs_max, dtype=np.float64),
-        residual_drift=np.asarray(env.residual, dtype=np.float64),
+        peak_time=peak_time,
+        residual_drift=residual,
         max_drift=float(peak_abs[crit_idx]) if len(peak_abs) > 0 else float("nan"),
         critical_story=names[crit_idx],
     )
@@ -1433,8 +1829,12 @@ def compute_hysteretic_energy(
     *,
     times: Optional[Any] = None,
     sum_components: bool = True,
+    use_rust: Optional[bool] = None,
 ) -> HystereticEnergyResult:
     """Compute vectorized trapezoidal hysteretic energy :math:`E_h(t) = \\int F\\,du`.
+
+    Automatically uses the Level-3 Rust ``mpco_fast.hysteretic_energy_f64`` kernel
+    when installed (disable via ``use_rust=False``).
 
     Parameters
     ----------
@@ -1449,15 +1849,35 @@ def compute_hysteretic_energy(
         Optional time vector attached to the result.
     sum_components : bool
         For 3D arrays ``(n_steps, n_items, n_dof)``, sum work over ``n_dof``.
+    use_rust : bool, optional
+        Force or disable the Rust ``mpco_fast`` kernel (default: auto).
     """
     import numpy as np
 
-    f = np.asarray(force, dtype=np.float64)
-    u = np.asarray(disp, dtype=np.float64)
+    f = np.ascontiguousarray(force, dtype=np.float64)
+    u = np.ascontiguousarray(disp, dtype=np.float64)
     if f.shape != u.shape:
         raise ValueError(f"force shape {f.shape} and disp shape {u.shape} must match.")
     if f.ndim == 0 or f.shape[0] < 2:
         raise ValueError("force and disp must have at least 2 time steps along axis 0.")
+
+    eff_rust = HAS_RUST_BACKEND if use_rust is None else bool(use_rust)
+    if eff_rust and HAS_RUST_BACKEND and _mpco_fast is not None:
+        cum, dE, tot, peak, nonfinite_count = _mpco_fast.hysteretic_energy_f64(
+            f, u, sum_components=bool(sum_components)
+        )
+        if f.ndim == 1:
+            tot = float(tot)
+            peak = float(peak)
+        t_out = np.asarray(times, dtype=np.float64) if times is not None else None
+        return HystereticEnergyResult(
+            cumulative=cum,
+            incremental=dE,
+            total=tot,
+            peak=peak,
+            times=t_out,
+            nonfinite_count=int(nonfinite_count),
+        )
 
     nonfinite_count = int(np.count_nonzero(~np.isfinite(f) | ~np.isfinite(u)))
 

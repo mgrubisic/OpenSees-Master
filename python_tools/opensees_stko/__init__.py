@@ -47,6 +47,8 @@ from .edp_observer import (
     plot_suite_summary,
 )
 from .mpco import (
+    HAS_RUST_BACKEND,
+    mpco_fast_info,
     STANDARD_NODAL_RESULTS,
     ASDEA_ONLY_NODAL_RESULTS,
     ALL_NODAL_RESULTS,
@@ -111,7 +113,9 @@ __all__ = [
     "aggregate_suite",
     "format_suite_summary",
     "plot_suite_summary",
-    # mpco (Level 1 fast mmap/parallel reader + vectorized engineering metrics)
+    # mpco (Level 1 + optional Level 3 Rust mpco_fast backend)
+    "HAS_RUST_BACKEND",
+    "mpco_fast_info",
     "STANDARD_NODAL_RESULTS",
     "ASDEA_ONLY_NODAL_RESULTS",
     "ALL_NODAL_RESULTS",

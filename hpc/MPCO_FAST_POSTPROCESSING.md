@@ -1,6 +1,6 @@
-# Brza post-obrada velikih MPCO baza (Razina 1: `mmap` + paralelni čitač & Razina 2: Parquet + Polars / Rust)
+# Brza post-obrada velikih MPCO baza (Razina 1: `mmap` · Razina 2: Parquet + Polars · Razina 3: Rust `mpco_fast`)
 
-Praktični i tehnički vodič za iznimno brzo čitanje, filtriranje, računanje međukatnih pomaka (IDR), baznih posmičnih sila, histereznih energija i IDA/MSA statistika iz velikih OpenSees **`MPCORecorder`** (`.mpco` / `.part-*.mpco`) datoteka — kako na lokalnom računalu, tako i na HPC klasterima (**Supek** i **Padobran**).
+Praktični i tehnički vodič za iznimno brzo čitanje, filtriranje, računanje međukatnih pomaka (IDR), baznih posmičnih sila, histereznih energija, globalnih ovojnica i IDA/MSA statistika iz velikih OpenSees **`MPCORecorder`** (`.mpco` / `.part-*.mpco`) datoteka — kako na lokalnom računalu, tako i na HPC klasterima (**Supek** i **Padobran**).
 
 > Za pravila pisanja `.mpco` datoteka u paralelnom OpenSeesPy-MP (`-sync`, `.part-{pid}.mpco`, `-T dt`/`nsteps`) vidi [`hpc/MPCO_PARALLEL.md`](MPCO_PARALLEL.md).
 
@@ -28,8 +28,9 @@ Na velikom paralelnom modelu (npr. 16–64 particije × 50.000 čvorova × 10.00
 
 | Razina | Modul | Kako radi | Kada koristiti |
 |---|---|---|---|
-| **Razina 1** | `opensees_stko.mpco` | Niskorazinski `h5py.h5d`/`h5a` sken + **zero-copy `mmap` preko `H5Dget_offset`** (čita *samo* tražene retke iz OS page cachea) + **paralelno čitanje particija** (`ProcessPoolExecutor`) + vektorizirani NumPy proračun IDR-a, energija i omotača. | Brza izravna analiza jednog velikog `.mpco` / `.part-*.mpco` modela bez međukonverzije. |
+| **Razina 1** | `opensees_stko.mpco` | Niskorazinski `h5py.h5d`/`h5a` sken + **zero-copy `mmap` preko `H5Dget_offset`** (čita *samo* tražene retke iz OS page cachea) + **paralelno čitanje particija** (`ProcessPoolExecutor`) + vektorizirani NumPy proračun IDR-a, energija i omotača. | Brza izravna analiza bez kompajliranja Rusta (radi na svakom Pythonu). |
 | **Razina 2** | `opensees_stko.mpco_polars` (`stko-mpco-export`) | Paralelni **`MPCO → Apache Parquet` (ZSTD)** ETL po zapisima + **Polars (Rust, `rayon`)** *lazy/streaming* upiti za filtriranje, IDR, histerezne energije, omotače i IDA/MSA fragilnosti. | **Deseci ili stotine potresnih zapisa** (IDA/MSA/NLTH) i desetci GB podataka na HPC-u; brzi interaktivni rad i mali fajlovi za prijenos na lokalno računalo. |
+| **Razina 3** | `mpco_fast` (`python_tools/mpco_fast/`, **Rust + PyO3 + `memmap2` + `rayon`**) | Nativni Rust modul (`abi3-py39`) s trajno mapiranim `MappedFile` ručkama: bez GIL-a i bez *process-spawn* troška paralelno čita sve `.part-*.mpco` datoteke, radi MPI `AVG`/`SUM` redukciju, računa **low-RAM streaming ovojnice nad svim čvorovima** i paralelne IDR / 3D histerezne energije. | **Apsolutni maksimum brzine** izravno nad ogromnim sirovim `.mpco` modelima (10–100+ GB, 50k–500k čvorova), bez potrebe za velikim RAM-om. |
 
 ---
 
@@ -44,6 +45,13 @@ pip install -e "python_tools[fast]"
 
 # Sve zajedno (uključujući matplotlib i mpi4py):
 pip install -e "python_tools[all]"
+
+# Razina 3 (opcionalni nativni Rust ubrzivač mpco_fast — zahtijeva cargo + maturin):
+pip install maturin
+pip install --no-deps --no-build-isolation python_tools/mpco_fast
+
+# Na Supeku ili Padobranu (automatski instalira Rust u $HOME/.cargo ako nedostaje):
+bash hpc/build_mpco_fast.sh
 ```
 
 Instalacijom se automatski registrira i naredbeni alat **`stko-mpco-export`**.
@@ -242,7 +250,44 @@ stko-mpco-export \
 
 ---
 
-## 5. Gotovi HPC predlošci (Supek PBS & Padobran SLURM)
+## 5. Razina 3 — Nativni Rust (`PyO3` + `memmap2` + `rayon`) ubrzivač (`mpco_fast`)
+
+Kada je `mpco_fast` instaliran (`python_tools/mpco_fast/`), **`MPCOReader(..., backend="auto")` ga automatski detektira i koristi** — bez ijedne promjene u tvojim postojećim skriptama! Ako neka particija ima ASDEA HDF5 kompresiju (gdje `H5Dget_offset` nije kontiguozan), `MPCOReader` automatski i neprimjetno pada natrag na Razinu 1.
+
+### 5.1 Provjera statusa i *low-RAM streaming* globalne ovojnice svih čvorova
+
+```python
+from opensees_stko import HAS_RUST_BACKEND, mpco_fast_info, MPCOReader, compute_hysteretic_energy
+
+print("Rust dostupan:", HAS_RUST_BACKEND, mpco_fast_info())
+# npr. {'available': True, 'version': '0.1.0', 'rayon_threads': 16}
+
+# backend="auto" (zadano) automatski koristi Rust za sve nekomprimirane .mpco fajlove;
+# za usporedbu ili testiranje možeš eksplicitno zadati backend="rust" ili backend="python".
+with MPCOReader("results/frame.mpco", backend="auto") as reader:
+    # 1) Munjevito čitanje preko svih MPI particija u jednom GIL-free Rayon pozivu:
+    times, disp = reader.get_nodal_history("displacement", [10, 20, 30], component=0)
+
+    # 2) LOW-RAM STREAMING OVOJNICE ZA SVIH 100.000+ ČVOROVA MODELA:
+    #    Ne alocira cijelu (n_steps, n_nodes, 3) matricu u RAM!
+    #    Na modelu od 20 GB troši samo ~15-30 MB RAM-a i koristi sve CPU jezgre.
+    t_env, env_all = reader.get_nodal_envelopes("displacement")
+    print("Globalni vršni |u_x| po svim čvorovima:", env_all.abs_max[:, 0].max())
+    print("Broj ne-konačnih (NaN/Inf) vrijednosti:", env_all.nonfinite_count)
+
+# 3) Paralelna 3D histerezna energija (automatski koristi mpco_fast.hysteretic_energy_f64):
+eh = compute_hysteretic_energy(elem_force_3d, elem_deform_3d)
+```
+
+### 5.2 Kontrola broja Rust niti na HPC čvoru
+`mpco_fast` koristi `rayon`, pa na Supeku/Padobranu možeš (ali ne moraš) ograničiti broj niti standardnom varijablom:
+```bash
+export RAYON_NUM_THREADS=32
+```
+
+---
+
+## 6. Gotovi HPC predlošci (Supek PBS & Padobran SLURM)
 
 ### Supek (PBS Pro — 32 jezgre za brzi paralelni `MPCO → Parquet` ETL)
 ```bash
@@ -297,21 +342,24 @@ stko-mpco-export \
 
 ---
 
-## 6. Izmjereni rezultati performansi
+## 7. Izmjereni rezultati performansi
 
-Testirano na sintetičkom **4-particijskom `.mpco`** modelu (`4 × 10.000 čvorova = 40.000 čvorova × 400 koraka × 3 DOF`, ukupno **`385.9 MB`** sirovih HDF5 podataka; ekstrakcija 20 čvorova za 19 katnih parova + simulacija 100 IDA zapisa = `760.000` redaka):
+Testirano na sintetičkom **4-particijskom `.mpco`** modelu (`4 × 10.000 čvorova = 40.000 čvorova × 400 koraka × 3 DOF`, ukupno **`385.9 MB`** sirovih HDF5 podataka; `numpy 1.26.4`, `polars 2.2.0`, `mpco_fast 0.1.0` sa `16` Rayon niti):
 
 | Operacija | Vrijeme | Ubrzanje / Ušteda |
 |---|---:|---|
-| Klasično `h5py` čitanje cijelih matrica po koraku | `439.6 ms` | `1.0×` (referenca) |
-| **Razina 1:** `MPCOReader(use_mmap=True)` — prvi poziv (*cold* sken) | **`185.6 ms`** | **`2.4×` brže** (na hladnom HPC disku 20×–100×) |
-| **Razina 1:** `MPCOReader(use_mmap=True)` — keširani pomaci (*warm*) | **`9.3 ms`** | **`47.5×` brže** |
-| **Razina 2:** `export_mpco_to_parquet` (ZSTD, `float64`) | **`228.9 ms`** | **`73.5 KB` vs `385.9 MB` (`5.253×` manje!)** |
-| **Razina 2:** Polars (Rust) `streaming` ovojnice + 10-razinski IDA nad **100 zapisa** (`760k` redaka) | **`180.5 ms`** | Svi zapisi obrađeni u <0.2 s |
+| Klasično `h5py` čitanje cijelih matrica (20 čvorova / 19 katnih parova) | `433.4 ms` | `1.0×` (referenca) |
+| **Razina 1:** `MPCOReader(backend="python")` — prvi poziv (*cold* sken) | `185.6 ms` | `2.4×` brže (na hladnom HPC disku 20×–100×) |
+| **Razina 1:** `MPCOReader(backend="python")` — keširani pomaci (*warm*) | `12.7 ms` | `34×–48×` brže |
+| **Razina 3 (Rust):** `MPCOReader(backend="rust")` — 20-čvorni IDR (*warm*) | **`2.94 ms`** | **`148×` brže od `h5py`** (`4.3×` brže od Python `mmap`) |
+| **Razina 1 vs Razina 3:** Globalne ovojnice za **svih 40.000 čvorova** (`386 MB`) | `2745.6 ms` → **`267.2 ms`** | **`10.3×` brže** (**~3 MB RAM** umjesto 386 MB!) |
+| **NumPy vs Razina 3 (Rust):** 3D histerezna energija (`2.000` el. × `2.000` koraka × `6` DOF = 24M) | `338.7 ms` → **`55.6 ms`** | **`6.1×` brže od vektoriziranog NumPy-ja** |
+| **Razina 2:** `export_mpco_to_parquet` (ZSTD, `float64`) | `228.9 ms` | **`73.5 KB` vs `385.9 MB` (`5.253×` manje!)** |
+| **Razina 2:** Polars (Rust) `streaming` ovojnice + 10-razinski IDA nad **100 zapisa** (`760k` redaka) | `180.5 ms` | Svih 100 zapisa obrađeno u <0.2 s |
 
 ---
 
-## 7. Znanstvena pouzdanost i dobre prakse
+## 8. Znanstvena pouzdanost i dobre prakse
 
 1. **Očuvanje identiteta zapisa:** `record_id` se uvijek sprema kao `pl.String` (npr. `"001"` nikada ne gubi vodeće nule).
 2. **Provjera `NaN`/`Inf` vrijednosti:** i `compute_envelopes()` (NumPy) i `compute_envelopes_polars()` (Polars) eksplicitno broje ne-konačne vrijednosti (`nonfinite_count` / `*_n_nonfinite`) i računaju vrhove nad konačnim vrijednostima.

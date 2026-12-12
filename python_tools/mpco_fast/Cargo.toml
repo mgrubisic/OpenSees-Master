@@ -1,0 +1,22 @@
+[package]
+name = "mpco_fast"
+version = "0.1.0"
+edition = "2021"
+description = "Level-3 Rust (PyO3 + memmap2 + rayon) zero-copy parallel reader & post-processor for OpenSees MPCORecorder HDF5 files"
+license = "BSD-3-Clause"
+
+[lib]
+name = "mpco_fast"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py39"] }
+numpy = "0.24"
+memmap2 = "0.9"
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

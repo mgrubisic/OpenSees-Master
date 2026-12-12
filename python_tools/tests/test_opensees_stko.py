@@ -31,8 +31,10 @@ from opensees_stko import (
     EdpObserver,
     MonitorAxis,
     MonitorManager,
+    HAS_RUST_BACKEND,
     MPCORecorderConfig,
     MPCOReader,
+    mpco_fast_info,
     MPCOExportSpec,
     MPCOExportRun,
     MPCOParquetAnalytics,
@@ -729,6 +731,137 @@ class TestMPCORecorderAndReader(unittest.TestCase):
             self.assertEqual(df_cli.schema["record_id"], pl.String)
             self.assertEqual(df_cli["record_id"][0], "001")  # leading zeros preserved!
             self.assertEqual(df_cli.schema["c0"], pl.Float32)
+
+    def test_level3_rust_mpco_fast_differential_and_streaming_envelopes(self):
+        if not HAS_RUST_BACKEND:
+            self.skipTest("Level-3 Rust backend 'mpco_fast' is not installed")
+        import h5py
+        import numpy as np
+
+        info = mpco_fast_info()
+        self.assertTrue(info["available"])
+        self.assertGreaterEqual(info["rayon_threads"], 1)
+
+        # Build 3-partition contiguous uncompressed MPCO with shared boundary nodes 2 & 3
+        n_steps = 60
+        times_ref = np.linspace(0.0, 5.9, n_steps)
+        rng = np.random.default_rng(123)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_nodes = [
+                [1, 2, 10, 11],
+                [2, 3, 20, 21],
+                [3, 4, 30, 31],
+            ]
+            p_elems = [[101, 102], [201], [301, 302]]
+            disp_truth = rng.standard_normal((n_steps, 40, 3))
+            react_part = [rng.standard_normal((n_steps, len(ns), 3)) for ns in p_nodes]
+            eforce_part = [rng.standard_normal((n_steps, len(es), 6)) for es in p_elems]
+            edef_part = [rng.standard_normal((n_steps, len(es), 6)) for es in p_elems]
+
+            for pid in range(3):
+                p = os.path.join(tmp, f"rust_test.part-{pid}.mpco")
+                nids = p_nodes[pid]
+                eids = p_elems[pid]
+                with h5py.File(p, "w") as f:
+                    sg = f.create_group("MODEL_STAGE[1]")
+                    ng = sg.create_group("MODEL/NODES")
+                    ng.create_dataset("ID", data=np.array(nids, dtype=np.int32))
+                    ng.create_dataset("COORDINATES", data=np.zeros((len(nids), 3)))
+
+                    dg = sg.create_group("RESULTS/ON_NODES/DISPLACEMENT")
+                    dg.create_dataset("ID", data=np.array(nids, dtype=np.int32).reshape(-1, 1))
+                    ddata = dg.create_group("DATA")
+
+                    rg = sg.create_group("RESULTS/ON_NODES/REACTION_FORCE")
+                    rg.create_dataset("ID", data=np.array(nids, dtype=np.int32).reshape(-1, 1))
+                    rdata = rg.create_group("DATA")
+
+                    ef = sg.create_group("RESULTS/ON_ELEMENTS/force/200-beam[0:0]")
+                    ef.attrs["NUM_COLUMNS"] = 6
+                    ef.create_dataset("ID", data=np.array(eids, dtype=np.int32).reshape(-1, 1))
+                    efdata = ef.create_group("DATA")
+
+                    ed = sg.create_group("RESULTS/ON_ELEMENTS/deformation/200-beam[0:0]")
+                    ed.attrs["NUM_COLUMNS"] = 6
+                    ed.create_dataset("ID", data=np.array(eids, dtype=np.int32).reshape(-1, 1))
+                    eddata = ed.create_group("DATA")
+
+                    for si, t in enumerate(times_ref):
+                        d_arr = np.stack([disp_truth[si, nid] for nid in nids], axis=0)
+                        ds = ddata.create_dataset(f"STEP_{si}", data=d_arr)
+                        ds.attrs["STEP"] = si
+                        ds.attrs["TIME"] = t
+
+                        rs = rdata.create_dataset(f"STEP_{si}", data=react_part[pid][si])
+                        rs.attrs["STEP"] = si
+                        rs.attrs["TIME"] = t
+
+                        fs = efdata.create_dataset(f"STEP_{si}", data=eforce_part[pid][si])
+                        fs.attrs["STEP"] = si
+                        fs.attrs["TIME"] = t
+
+                        eds = eddata.create_dataset(f"STEP_{si}", data=edef_part[pid][si])
+                        eds.attrs["STEP"] = si
+                        eds.attrs["TIME"] = t
+
+            base = os.path.join(tmp, "rust_test.mpco")
+            with MPCOReader(base, backend="rust") as r_rs, MPCOReader(base, backend="python") as r_py:
+                # 1. Nodal displacement (AVG) & reactionForce (SUM) unsorted + duplicates
+                q_nodes = [4, 2, 3, 1, 20, 2, 31]
+                t_rs, u_rs = r_rs.get_nodal_history("displacement", q_nodes)
+                t_py, u_py = r_py.get_nodal_history("displacement", q_nodes)
+                np.testing.assert_allclose(t_rs, t_py, atol=1e-14)
+                np.testing.assert_allclose(u_rs, u_py, atol=1e-13)
+
+                _, rf_rs = r_rs.get_nodal_history("reactionForce", q_nodes, t_min=1.0, t_max=4.5, stride=2)
+                _, rf_py = r_py.get_nodal_history("reactionForce", q_nodes, t_min=1.0, t_max=4.5, stride=2)
+                np.testing.assert_allclose(rf_rs, rf_py, atol=1e-13)
+
+                # 2. Element history across 3 partitions
+                q_elems = [302, 101, 201, 102, 301]
+                te_rs, f_rs = r_rs.get_element_history("force", q_elems)
+                te_py, f_py = r_py.get_element_history("force", q_elems)
+                np.testing.assert_allclose(te_rs, te_py, atol=1e-14)
+                np.testing.assert_allclose(f_rs, f_py, atol=1e-13)
+
+                # 3. Streaming low-RAM envelopes: Rust vs Python exact match
+                _, env_rs = r_rs.get_nodal_envelopes("displacement", q_nodes)
+                _, env_py = r_py.get_nodal_envelopes("displacement", q_nodes)
+                np.testing.assert_allclose(env_rs.max, env_py.max, atol=1e-13)
+                np.testing.assert_allclose(env_rs.min, env_py.min, atol=1e-13)
+                np.testing.assert_allclose(env_rs.abs_max, env_py.abs_max, atol=1e-13)
+                np.testing.assert_allclose(env_rs.residual, env_py.residual, atol=1e-13)
+                np.testing.assert_array_equal(env_rs.idx_at_abs_max, env_py.idx_at_abs_max)
+                np.testing.assert_allclose(env_rs.t_at_abs_max, env_py.t_at_abs_max, atol=1e-14)
+                self.assertEqual(env_rs.nonfinite_count, env_py.nonfinite_count)
+
+                # 4. Rust inter-story drift vs Python inter-story drift
+                stories = [
+                    StoryDriftDef("S1", bot_node=1, top_node=2, height=3.5, dof=1),
+                    StoryDriftDef("S2", bot_node=2, top_node=3, height=3.2, dof=2),
+                    StoryDriftDef("S3", bot_node=3, top_node=4, height=3.0, dof=1),
+                ]
+                dr_rs = compute_interstory_drift(r_rs, stories)
+                dr_py = compute_interstory_drift(r_py, stories)
+                np.testing.assert_allclose(dr_rs.drifts, dr_py.drifts, atol=1e-13)
+                np.testing.assert_allclose(dr_rs.peak_abs_drift, dr_py.peak_abs_drift, atol=1e-13)
+                np.testing.assert_allclose(dr_rs.residual_drift, dr_py.residual_drift, atol=1e-13)
+                self.assertEqual(dr_rs.critical_story, dr_py.critical_story)
+
+                # 5. Rust hysteretic energy vs Python across 1D, 2D, and 3D multi-DOF shapes
+                _, d_rs = r_rs.get_element_history("deformation", q_elems)
+                for f_in, u_in in [
+                    (f_rs[:, 0, 0], d_rs[:, 0, 0]),          # 1D
+                    (f_rs[:, :, 0], d_rs[:, :, 0]),          # 2D
+                    (f_rs, d_rs),                            # 3D multi-DOF
+                ]:
+                    eh_rs = compute_hysteretic_energy(f_in, u_in, use_rust=True)
+                    eh_py = compute_hysteretic_energy(f_in, u_in, use_rust=False)
+                    np.testing.assert_allclose(eh_rs.cumulative, eh_py.cumulative, atol=1e-11)
+                    np.testing.assert_allclose(eh_rs.total, eh_py.total, atol=1e-11)
+                    np.testing.assert_allclose(eh_rs.peak, eh_py.peak, atol=1e-11)
+                    self.assertEqual(eh_rs.nonfinite_count, eh_py.nonfinite_count)
 
 
 class TestSafeModelAndTypeStubs(unittest.TestCase):

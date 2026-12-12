@@ -97,3 +97,6 @@ pkg/COPYRIGHT
 pkg/build/
 pkg/*.egg-info/
 pkg/openseespy/_build_info.py
+# python_tools (opensees-stko + Level-3 Rust mpco_fast build artifacts)
+python_tools/*.egg-info/
+python_tools/mpco_fast/target/
