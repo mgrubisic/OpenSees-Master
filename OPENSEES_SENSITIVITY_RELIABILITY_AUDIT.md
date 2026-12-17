@@ -55,6 +55,37 @@ Ključni nalazi:
 | `PDeltaCrdTransf2d` | `REAL` | `REAL` | Da | `NONE` | `-` | `coordTransformation/PDeltaCrdTransf2d.h` |
 | `PDeltaCrdTransf3d` | `REAL` | `REAL` | Da | `NONE` | `-` | `coordTransformation/PDeltaCrdTransf3d.h` |
 
+#### 3.1.1. Detaljna analiza 3D (6-DOF) geometrijskih transformacija, `-jntOffset` i budućih nadogradnji
+
+U 3D (6-DOF) modelima (`model basic -ndm 3 -ndf 6`) dostupne su četiri glavne geometrijske transformacije (`TclGeomTransfCommand.cpp` L228-238 i `SRC/interpreter/OpenSeesCrdTransfCommands.cpp`):
+
+| Transformacija (naredba) | C++ klasa | 3D (6-DOF) `-jntOffset` | Velike rotacije | Tangentna krutost | `sendSelf` / `recvSelf` | `ObjectBroker` (`save`/`restore`, `MP`) | DDM Sensitivity |
+| :--- | :--- | :---: | :---: | :--- | :---: | :---: | :---: |
+| `Linear` | `LinearCrdTransf3d` | **Da** (male rotacije) | Ne | Simetrična | `REAL` | **Da** | `DDM_PARTIAL` (`getBasicDisplSensitivity`, bez `ShapeSensitivity`) |
+| `PDelta` | `PDeltaCrdTransf3d` | **Da** (male rotacije) | Samo P-Delta | Simetrična (opcija `-consistent`) | `REAL` | **Da** | **Ne** (`NONE`) |
+| `Corotational` | `CorotCrdTransf3d` | **NE** (poništava na 0!) | Da | Konzistentna (kvaternioni) | `REAL` | **Da** | **Ne** (`NONE`) |
+| `CorotationalBattini` | `Corot3DBattini` | **DA (egzaktno za velike rotacije!)** | Da (do $\pi$, simetričan okvir) | Nesimetrična (opcija `-symmetric`) | `REAL` (šalje i `voI, voJ, symmetric`) | **NE** (nedostaje `case`!) | **Ne** (`NONE`) |
+
+**Ključne tehničke spoznaje iz izvornog koda (za budući razvoj):**
+
+1. **Klasični `CorotCrdTransf3d` (`geomTransf Corotational`) NE podržava `-jntOffset`:**
+   - Iako Tcl i OpenSeesPy parser prihvaćaju `-jntOffset dXi dYi dZi dXj dYj dZj`, konstruktor u `SRC/coordTransformation/CorotCrdTransf3d.cpp` (L132-137) ispisuje `CorotCrdTransf3d::CorotCrdTransf3d: rigid joint zones not implemented yet` i **briše oba vektora na nulu** (`nodeIOffset.Zero(); nodeJOffset.Zero();`).
+   - Dodatno, `getBasicTrialVel()` i `getBasicTrialAccel()` imaju upozorenja, a `getPointGlobalCoordFromLocal`, `getPointGlobalDisplFromBasic` i `getPointLocalDisplFromBasic` nisu implementirani.
+
+2. **Novi `Corot3DBattini` (`geomTransf CorotationalBattini`) je preporučena osnova za 3D korotaciju s `-jntOffset`:**
+   - Temelji se na Battini & Pacoste (2002) i Perez & Filippou (2024): simetričan lokalni okvir neovisan o redoslijedu čvorova I-J, pravi logaritam lokalnih rotacija (do $\pi$), egzaktna konzistentna tangenta.
+   - Krute zone `-jntOffset` (`Corot3DBattini.h` L49-59, `Corot3DBattini.cpp` L325-333, L456-457, L1090-1091) rotiraju zajedno sa svojim čvorovima ($v = R_g v_0$) uz egzaktnu transformaciju pomaka, brzina, sila i tangentne krutosti ($K_{\text{node}} = A^T K_{\text{end}} A + K_{\text{off}}$). Verificirano u ugrađenom testu `SRC/coordTransformation/tests/Offsets3D.tcl` do rotacija $> 2\text{ rad}$.
+   - **Zahtjev za solver:** Konzistentna tangenta je općenito nesimetrična (koristiti `UmfPack`, `BandGeneral` ili `SparseGeneral`). Opcionalna zastavica `-symmetric` uzima simetrični dio $(K + K^T)/2$, ali kod izvijanja matrica i dalje ne mora biti pozitivno definitna (SPD solveri mogu zakazati).
+   - **Trenutačna ograničenja `Corot3DBattini`:** Opterećenja po elementu `p0` primjenjuju se u početnom lokalnom okviru; `getBasicTrialAccel()` zanemaruje član $(dB/dt)\,v$; `getPointGlobalDisplFromBasic` i `getPointLocalDisplFromBasic` nisu implementirani.
+
+3. **Što konkretno nedostaje za kasniju nadogradnju 3D transformacija (`DDM` + `save`/`restore` + `OpenSeesMP`):**
+   - **Za `save`/`restore` i `OpenSeesMP` (vrlo lagana P0 zakrpa):** `Corot3DBattini` već ima potpuno ispravan `sendSelf()` i `recvSelf()` (`Corot3DBattini.cpp` L1223-1300, ukupno 46 double vrijednosti uključujući kvaternione, `ub`, `symmetricTangent` i `voI/voJ`). Jedino što nedostaje za rad u `Database` i `OpenSeesMP`/`SP` jest dodati `case CRDTR_TAG_Corot3DBattini: return new Corot3DBattini();` u `FEM_ObjectBrokerAllClasses::getNewCrdTransf` (`SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp`), te isto za `CorotCrdTransfWarping2d` i `CorotCrdTransfWarping3d`.
+   - **Za analitički DDM u 3D (P3 razvoj):**
+     - `Corot3DBattini` (prioritetni kandidat jer već ima egzaktnu konzistentnu matricu $B$ i egzaktne 3D krute offsete!): implementirati `getBasicDisplSensitivity(int gradNumber)` (kao $B \cdot \partial u_g / \partial \theta$ uz transformaciju offseta $A$), te za oblikovnu osjetljivost (`ShapeSensitivity`) implementirati `isShapeSensitivity()`, `getBasicTrialDispShapeSensitivity()` i `getGlobalResistingForceShapeSensitivity(...)` po uzoru na `CorotCrdTransf2d.cpp`.
+     - `PDeltaCrdTransf2d` i `PDeltaCrdTransf3d`: implementirati `getBasicDisplSensitivity` i `ShapeSensitivity` (posebno korisno za 3D okvire bez velikih rotacija gdje su `PDelta` + `-jntOffset` standard).
+     - `LinearCrdTransf3d`: nadopuniti `ShapeSensitivity` metode (već ima `getBasicDisplSensitivity`).
+     - `CorotCrdTransf3d`: ako se želi zadržati kao alternativa, nedostaju i `-jntOffset` i sve DDM Sensitivity metode (zbog modernije arhitekture i egzaktne tangente racionalnije je ulagati razvoj DDM-a u `Corot3DBattini`).
+
 ### 3.2. `BeamIntegration` (21 konkretna klasa, `SRC/element/forceBeamColumn`)
 
 Ključni nalazi:
@@ -206,7 +237,7 @@ Prvo pokriti najkorištenije materijale u okvirima i zidovima koji već imaju `F
 - **Element:** `ElasticForceBeamColumn2d/3d/Warping2d`, `BeamColumnwLHNMYS`, `IGAKLShell`, `PFEMElement2DBubble/2DCompressible/3DBubble`, `XMUelements` (`*WithSensitivity`).
 
 ### Prioritet P3 (proširenje DDM Sensitivityja na geometrijsku nelinearnost i prigušenje)
-- Implementirati `getBasicDisplSensitivity` i `ShapeSensitivity` u `PDeltaCrdTransf2d`, `PDeltaCrdTransf3d` i `CorotCrdTransf3d`.
+- Implementirati `getBasicDisplSensitivity` i `ShapeSensitivity` u `Corot3DBattini` (preferirana 3D korotacijska transformacija s egzaktnim `-jntOffset`), `PDeltaCrdTransf2d`, `PDeltaCrdTransf3d` i `CorotCrdTransf3d`, te nadopuniti `ShapeSensitivity` u `LinearCrdTransf3d`.
 - Implementirati analitički DDM (`getDampingForceSensitivity` / `commitSensitivity`) u `UniformDamping` i `SecStifDamping`.
 
 ## 6. Zlatna lista: 100% spremni za DDM Sensitivity + `save`/`restore` + `OpenSeesMP`
