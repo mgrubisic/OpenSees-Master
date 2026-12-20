@@ -32,35 +32,38 @@
 
 void* OPS_NormDispOrUnbalance()
 {
-    double data[2] = {0,0};
-    int idata[4] = {0,0,2,-1};
+    double data[2] = {0.0, 0.0};
+    int idata[4] = {0, 0, 2, -1};
 
-    if (OPS_GetNumRemainingInputArgs() >= 4) {
-	int numdata = 2;
-	if (OPS_GetDoubleInput(&numdata, data) < 0) {
-	    opserr << "WARNING NormDispOrUnbalance failed to get tolerance\n";
-	    return 0;
-	}
-	numdata = 2;
-	if (OPS_GetIntInput(&numdata, idata) < 0) {
-	    opserr << "WARNING NormDispOrUnbalance failed to get max iter and print flag\n";
-	    return 0;
-	}	
-    }
-    else {
-      opserr << "ERROR - NormDispOrUnbalance insufficient arguments" << endln;
-      return 0;
+    if (OPS_GetNumRemainingInputArgs() < 3) {
+        opserr << "ERROR - NormDispOrUnbalance insufficient arguments: "
+               << "tolDisp tolUnbalance maxNumIter <printFlag> <normType> <maxIncr>\n";
+        return 0;
     }
 
-    if (OPS_GetNumRemainingInputArgs() >= 2) {
-	int numdata = 2;
-	if (OPS_GetIntInput(&numdata, &idata[2]) < 0) {
-	    opserr << "WARNING NormDispOrUnbalance failed to get int values\n";
-	    return 0;
-	}
+    int numdata = 2;
+    if (OPS_GetDoubleInput(&numdata, data) < 0) {
+        opserr << "WARNING NormDispOrUnbalance failed to get tolerances\n";
+        return 0;
     }
 
-    return new NormDispOrUnbalance(data[0],data[1],idata[0],idata[1],idata[2],idata[3]);
+    numdata = 1;
+    if (OPS_GetIntInput(&numdata, &idata[0]) < 0) {
+        opserr << "WARNING NormDispOrUnbalance failed to get maxNumIter\n";
+        return 0;
+    }
+
+    int rem = OPS_GetNumRemainingInputArgs();
+    if (rem > 3)
+        rem = 3;
+    if (rem > 0) {
+        if (OPS_GetIntInput(&rem, &idata[1]) < 0) {
+            opserr << "WARNING NormDispOrUnbalance failed to get optional integer flags\n";
+            return 0;
+        }
+    }
+
+    return new NormDispOrUnbalance(data[0], data[1], idata[0], idata[1], idata[2], idata[3]);
 }
 
 NormDispOrUnbalance::NormDispOrUnbalance()	    	

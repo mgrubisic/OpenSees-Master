@@ -8,10 +8,14 @@ target_sources(OPS_SysOfEqn
     PRIVATE
         UmfpackGenLinSOE.cpp
         UmfpackGenLinSolver.cpp
+        SparseGenCSC.cpp
+        UmfpackSolver02.cpp
 
     PUBLIC
         UmfpackGenLinSOE.h
         UmfpackGenLinSolver.h
+        SparseGenCSC.h
+        UmfpackSolver02.h
 
 )
 

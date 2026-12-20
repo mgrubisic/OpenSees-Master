@@ -87,6 +87,8 @@ target_sources(OPS_Analysis
        GimmeMCK.cpp                     # MHS
        ExplicitBathe.cpp                # JAA
        ExplicitDifferenceStatic.cpp     # JAA
+       GS4.cpp                          # cmp (xara)
+       DisplacementPath.cpp             # JZhong (xara)
     PUBLIC
        AlphaOS.h
        AlphaOS_TP.h
@@ -133,6 +135,9 @@ target_sources(OPS_Analysis
        GimmeMCK.h
        ExplicitBathe.h
        ExplicitDifferenceStatic.h
+       GS4.h
+       DisplacementPath.h
+       TrackSign.h
 )
 
 target_sources(OPS_PFEM

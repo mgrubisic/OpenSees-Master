@@ -181,6 +181,7 @@ extern void* OPS_AutoConstraintHandler(void);
 #include <HSConstraint.h>
 #include <MinUnbalDispNorm.h>
 #include <DisplacementControl.h>
+#include <DisplacementPath.h>
 #include <EQPath.h>
 
 #include <PFEMIntegrator.h>
@@ -226,6 +227,9 @@ extern void *OPS_CollocationHSFixedNumIter(void);
 extern void *OPS_CollocationHSIncrLimit(void);
 extern void *OPS_CollocationHSIncrReduct(void);
 extern void *OPS_GeneralizedAlpha(void);
+extern void *OPS_GS4(void);
+extern void *OPS_DisplacementPath(void);
+extern void *OPS_UmfpackSolver02(void);
 extern void *OPS_HHT(void);
 extern void *OPS_HHT_TP(void);
 extern void *OPS_HHTExplicit(void);
@@ -356,6 +360,8 @@ extern void OPS_SetReliabilityDomain(ReliabilityDomain *);
 #include <SymSparseLinSolver.h>
 #include <UmfpackGenLinSOE.h>
 #include <UmfpackGenLinSolver.h>
+#include <SparseGenCSC.h>
+#include <UmfpackSolver02.h>
 #include <EigenSOE.h>
 #include <EigenSolver.h>
 #include <ArpackSOE.h>
@@ -3648,6 +3654,33 @@ specifySOE(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
     // theSOE = new UmfpackGenLinSOE(*theSolver, factLVALUE, factorOnce, printTime);      
     theSOE = new UmfpackGenLinSOE(*theSolver);      
   }
+  else if ((strcmp(argv[1],"UmfPack02") == 0) || (strcmp(argv[1],"Umfpack02") == 0) ||
+           (strcmp(argv[1],"SparseGenCSC") == 0)) {
+    bool doDet = false;
+    std::size_t maxScatterBytes = SparseGenCSC::DefaultScatterCacheSize;
+    int count = 2;
+    while (count < argc) {
+      if ((strcmp(argv[count],"-det") == 0) || (strcmp(argv[count],"-determinant") == 0) ||
+          (strcmp(argv[count],"det") == 0)) {
+        doDet = true;
+      } else if ((strcmp(argv[count],"-maxScatterBytes") == 0) ||
+                 (strcmp(argv[count],"-scatterCache") == 0)) {
+        int bytes = 0;
+        if (count+1 >= argc || Tcl_GetInt(interp, argv[count+1], &bytes) != TCL_OK || bytes < 0)
+          return TCL_ERROR;
+        maxScatterBytes = static_cast<std::size_t>(bytes);
+        count++;
+      } else if ((strcmp(argv[count],"-factorOnce") == 0) || (strcmp(argv[count],"-FactorOnce") == 0)) {
+        // Numeric factorization is cached automatically until A changes.
+      } else {
+        opserr << "WARNING system UmfPack02: unknown option " << argv[count] << "\n";
+        return TCL_ERROR;
+      }
+      count++;
+    }
+    UmfpackSolver02 *theSolver = new UmfpackSolver02(doDet);
+    theSOE = new SparseGenCSC(*theSolver, maxScatterBytes);
+  }
 
 #ifdef _ITPACK
   else if (strcmp(argv[1],"Itpack") == 0) {
@@ -4605,10 +4638,14 @@ specifyIntegrator(ClientData clientData, Tcl_Interp *interp, int argc,
 
       // fmk - -det/-determinant is checked as the last argument, with or without the optional args
       int signFirstStepMethod = SIGN_LAST_STEP;
-      if (argc == 4 || argc == 7)
+      if (argc == 4 || argc == 7) {
 	if ((strcmp(argv[argc-1],"-determinant") == 0) ||
 	    (strcmp(argv[argc-1],"-det") == 0))
-	    signFirstStepMethod = CHANGE_DETERMINANT;	    
+	    signFirstStepMethod = CHANGE_DETERMINANT;
+	else if ((strcmp(argv[argc-1],"-detCumulative") == 0) ||
+	         (strcmp(argv[argc-1],"-determinantCumulative") == 0))
+	    signFirstStepMethod = CHANGE_DETERMINANT_CUMULATIVE;
+      }
 
       theStaticIntegrator = new MinUnbalDispNorm(lambda11,numIter,minlambda,maxlambda,signFirstStepMethod);
 
@@ -4655,6 +4692,14 @@ specifyIntegrator(ClientData clientData, Tcl_Interp *interp, int argc,
 			theStaticAnalysis->setIntegrator(*theStaticIntegrator);
   }	
   
+  else if (strcmp(argv[1],"DisplacementPath") == 0) {
+    theStaticIntegrator = (StaticIntegrator *)OPS_DisplacementPath();
+    if (theStaticIntegrator == 0)
+      return TCL_ERROR;
+    if (theStaticAnalysis != 0)
+      theStaticAnalysis->setIntegrator(*theStaticIntegrator);
+  }
+
   else if (strcmp(argv[1],"DisplacementControl") == 0) {
       int node;
       int dof;
@@ -5168,6 +5213,14 @@ specifyIntegrator(ClientData clientData, Tcl_Interp *interp, int argc,
   else if (strcmp(argv[1],"GeneralizedAlpha") == 0) {
     theTransientIntegrator = (TransientIntegrator *)OPS_GeneralizedAlpha();
     
+    if (theTransientAnalysis != 0)
+      theTransientAnalysis->setIntegrator(*theTransientIntegrator);
+  }
+
+  else if (strcmp(argv[1],"GS4") == 0) {
+    theTransientIntegrator = (TransientIntegrator *)OPS_GS4();
+    if (theTransientIntegrator == 0)
+      return TCL_ERROR;
     if (theTransientAnalysis != 0)
       theTransientAnalysis->setIntegrator(*theTransientIntegrator);
   }

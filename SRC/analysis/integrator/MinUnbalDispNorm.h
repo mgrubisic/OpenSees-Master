@@ -39,14 +39,16 @@
 #define MinUnbalDispNorm_h
 
 #include <StaticIntegrator.h>
+#include <TrackSign.h>
 
 class LinearSOE;
 class AnalysisModel;
 class FE_Element;
 class Vector;
 class Domain;
-#define SIGN_LAST_STEP      1
-#define CHANGE_DETERMINANT  2
+#define SIGN_LAST_STEP               1
+#define CHANGE_DETERMINANT           2
+#define CHANGE_DETERMINANT_CUMULATIVE 3
 
 class MinUnbalDispNorm : public StaticIntegrator
 {
@@ -106,6 +108,7 @@ class MinUnbalDispNorm : public StaticIntegrator
     double dLambda1min, dLambda1max;       // min & max values for dlambda1 at step (i) 
     double signLastDeterminant;
     int signFirstStepMethod;
+    TrackSign signTracker;
 
  // int theDofID, theDof; 
       ///////////////////////////////////////Abbas/////////////////////////////////////////

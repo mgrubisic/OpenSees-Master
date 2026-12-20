@@ -48,6 +48,8 @@
 #include "convergenceTest/CTestEnergyIncr.h" 
 #include "convergenceTest/CTestRelativeEnergyIncr.h"
 #include "convergenceTest/CTestFixedNumIter.h"
+#include "convergenceTest/NormDispAndUnbalance.h"
+#include "convergenceTest/NormDispOrUnbalance.h"
 
 // graph numbering schemes
 #include "graph/numberer/RCM.h"
@@ -519,6 +521,7 @@
 #include "PDeltaCrdTransf3d.h"
 #include "CorotCrdTransf2d.h"
 #include "CorotCrdTransf3d.h"
+#include "Corot3DBattini.h"
 
 #include "UniformDamping.h"
 #include "SecStifDamping.h"
@@ -658,6 +661,8 @@
 
 // integrator header files
 #include "ArcLength.h"
+#include "DisplacementPath.h"
+#include "MinUnbalDispNorm.h"
 #include "DisplacementControl.h"
 #ifdef _PARALLEL_PROCESSING
 #include "DistributedDisplacementControl.h"
@@ -703,6 +708,7 @@
 #include "TRBDF2.h"
 #include "TRBDF3.h"
 #include "WilsonTheta.h"
+#include "GS4.h"
 
 // system of eqn header files
 #include "LinearSOE.h"
@@ -713,6 +719,8 @@
 #include "profileSPD/ProfileSPDLinSOE.h"
 #include "profileSPD/ProfileSPDLinSubstrSolver.h"
 #include "sparseGEN/SparseGenColLinSOE.h"
+#include "umfGEN/SparseGenCSC.h"
+#include "umfGEN/UmfpackSolver02.h"
 #include "DomainDecompositionAnalysis.h"
 
 // load patterns
@@ -1451,6 +1459,8 @@ FEM_ObjectBrokerAllClasses::getNewCrdTransf(int classTag)
 		return new PDeltaCrdTransf3d();
 	case CRDTR_TAG_CorotCrdTransf3d:
 		return new CorotCrdTransf3d();
+	case CRDTR_TAG_Corot3DBattini:
+		return new Corot3DBattini();
 	default:
 	  opserr << "FEM_ObjectBrokerAllClasses::getCrdTransf - ";
 	  opserr << " - no CrdTransf type exists for class tag ";
@@ -2582,6 +2592,12 @@ FEM_ObjectBrokerAllClasses::getNewConvergenceTest(int classTag)
 	     
 	case CONVERGENCE_TEST_CTestFixedNumIter:  
 	     return new CTestFixedNumIter();
+
+	case CONVERGENCE_TEST_NormDispAndUnbalance:
+	     return new NormDispAndUnbalance();
+
+	case CONVERGENCE_TEST_NormDispOrUnbalance:
+	     return new NormDispOrUnbalance();
 	     
 	default:
 	     opserr << "FEM_ObjectBrokerAllClasses::getNewConvergenceTest - ";
@@ -3033,6 +3049,12 @@ FEM_ObjectBrokerAllClasses::getNewStaticIntegrator(int classTag)
 	case INTEGRATOR_TAGS_ArcLength:  
 	     return new ArcLength(1.0);      // must recvSelf
 
+	case INTEGRATOR_TAGS_DisplacementPath:
+	     return new DisplacementPath();  // must recvSelf
+
+	case INTEGRATOR_TAGS_MinUnbalDispNorm:
+	     return new MinUnbalDispNorm(1.0, 1, 1.0, 1.0); // must recvSelf
+
 	     
 	default:
 	     opserr << "FEM_ObjectBrokerAllClasses::getNewStaticIntegrator - ";
@@ -3159,6 +3181,9 @@ FEM_ObjectBrokerAllClasses::getNewTransientIntegrator(int classTag)
     case INTEGRATOR_TAGS_WilsonTheta:  
         return new WilsonTheta();
 
+    case INTEGRATOR_TAGS_GS4:
+        return new GS4();
+
 	default:
 	     opserr << "FEM_ObjectBrokerAllClasses::getNewTransientIntegrator - ";
 	     opserr << " - no TransientIntegrator type exists for class tag ";
@@ -3179,10 +3204,19 @@ FEM_ObjectBrokerAllClasses::getNewIncrementalIntegrator(int classTag)
 	     
 	case INTEGRATOR_TAGS_ArcLength:  
 	     return new ArcLength(1.0);      // must recvSelf
+
+	case INTEGRATOR_TAGS_DisplacementPath:
+	     return new DisplacementPath();  // must recvSelf
+
+	case INTEGRATOR_TAGS_MinUnbalDispNorm:
+	     return new MinUnbalDispNorm(1.0, 1, 1.0, 1.0); // must recvSelf
 	     	     
 	     
 	case INTEGRATOR_TAGS_Newmark:  
 	     return new Newmark();
+
+	case INTEGRATOR_TAGS_GS4:
+	     return new GS4();
 
 #ifdef _PARALLEL_PROCESSING	     
 	case INTEGRATOR_TAGS_DistributedDisplacementControl:  
@@ -3224,6 +3258,10 @@ FEM_ObjectBrokerAllClasses::getNewLinearSOE(int classTagSOE)
 
 	case LinSOE_TAGS_SparseGenColLinSOE:  
 	  theSOE = new SparseGenColLinSOE();
+	  return theSOE;
+
+	case LinSOE_TAGS_SparseGenCSC:
+	  theSOE = new SparseGenCSC();
 	  return theSOE;
 
 

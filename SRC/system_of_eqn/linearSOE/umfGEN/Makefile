@@ -1,6 +1,6 @@
 include ../../../../Makefile.def
 
-OBJS       = UmfpackGenLinSOE.o UmfpackGenLinSolver.o 
+OBJS       = UmfpackGenLinSOE.o UmfpackGenLinSolver.o SparseGenCSC.o UmfpackSolver02.o
 
 all:         $(OBJS)
 

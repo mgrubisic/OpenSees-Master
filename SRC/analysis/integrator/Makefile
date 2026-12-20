@@ -63,7 +63,9 @@ OBJS       = AlphaOS.o \
     TRBDF3.o \
 	WilsonTheta.o \
 	GimmeMCK.o \
-	HarmonicSteadyState.o
+	HarmonicSteadyState.o \
+	GS4.o \
+	DisplacementPath.o
 
 all:         $(OBJS)
 

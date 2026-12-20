@@ -18,6 +18,8 @@ target_sources(OPS_Recorder
         ElementResponse.h
         FiberResponse.h
         CompositeResponse.h
-	CrdTransfResponse.h	
+	CrdTransfResponse.h
+        GenericResponse.h
+        SensitiveResponse.h
 )
 

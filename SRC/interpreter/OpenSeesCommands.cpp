@@ -1531,6 +1531,11 @@ int OPS_System()
 
 	theSOE = (LinearSOE*)OPS_UmfpackGenLinSolver();
 
+    } else if (strcmp(type, "UmfPack02") == 0 || strcmp(type, "Umfpack02") == 0 ||
+               strcmp(type, "SparseGenCSC") == 0) {
+
+	theSOE = (LinearSOE*)OPS_UmfpackSolver02();
+
     } else if (strcmp(type,"FullGeneral") == 0) {
 	// now must determine the type of solver to create from rest of args
 	theSOE = (LinearSOE*)OPS_FullGenLinLapackSolver();
@@ -1724,6 +1729,10 @@ int OPS_Integrator()
 
 	si = (StaticIntegrator*)OPS_DisplacementControlIntegrator();
 
+    } else if (strcmp(type,"DisplacementPath") == 0) {
+
+	si = (StaticIntegrator*)OPS_DisplacementPath();
+
     } else if (strcmp(type,"ParallelDisplacementControl") == 0) {
 
         si = (StaticIntegrator*)OPS_ParallelDisplacementControl();
@@ -1820,6 +1829,9 @@ int OPS_Integrator()
 
     } else if (strcmp(type,"GeneralizedAlpha") == 0) {
 	ti = (TransientIntegrator*)OPS_GeneralizedAlpha();
+
+    } else if (strcmp(type,"GS4") == 0) {
+	ti = (TransientIntegrator*)OPS_GS4();
 
     } else if (strcmp(type,"KRAlphaExplicit") == 0) {
 	ti = (TransientIntegrator*)OPS_KRAlphaExplicit();

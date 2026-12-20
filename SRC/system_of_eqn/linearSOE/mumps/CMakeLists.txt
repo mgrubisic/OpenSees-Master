@@ -9,6 +9,8 @@ target_sources(OPS_SysOfEqn
     PRIVATE
 
     PUBLIC
+        MumpsOptions.h
+        MumpsMessage.h
 
 )
 

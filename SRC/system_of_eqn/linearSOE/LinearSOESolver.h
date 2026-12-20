@@ -49,6 +49,7 @@ class LinearSOESolver : public MovableObject
     virtual int solve(void) = 0;
     virtual int setSize(void) = 0;
     virtual double getDeterminant(void) {return 1.0;};
+    virtual int reset(void) {return 0;};
     
   protected:
     

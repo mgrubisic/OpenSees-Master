@@ -161,6 +161,7 @@ target_sources(OPS_Material
     ElasticOrthotropicPlaneStress.h
     VonPapaDamage.h
     ASDConcrete3DMaterial.h
+    MaterialParameters.h
 )
 
 target_include_directories(OPS_Material PUBLIC ${CMAKE_CURRENT_LIST_DIR})

@@ -95,6 +95,9 @@ void* OPS_MinUnbalDispNorm()
 	if ((strcmp(flag,"-determinant") == 0) ||
 	    (strcmp(flag,"-det") == 0)) {
 	    signFirstStepMethod = CHANGE_DETERMINANT;
+	} else if ((strcmp(flag,"-detCumulative") == 0) ||
+	           (strcmp(flag,"-determinantCumulative") == 0)) {
+	    signFirstStepMethod = CHANGE_DETERMINANT_CUMULATIVE;
 	}
     }
 
@@ -110,7 +113,10 @@ MinUnbalDispNorm::MinUnbalDispNorm(double lambda1, int specNumIter,
  deltaUhat(0), deltaUbar(0), deltaU(0), deltaUstep(0), dUhatdh(0), dLambdaj(0.0),
  phat(0), deltaLambdaStep(0.0), currentLambda(0.0), dLambdaStepDh(0.0),dUIJdh(0),Dlambdadh(0.0),dphatdh(0),Residual2(0),
  signLastDeltaLambdaStep(1), sensitivityFlag(0),Residual(0), dlambdadh(0.0),dLambda(0.0), sensU(0),d_deltaU_dh(0),gradNumber(0),dLAMBDAdh(0),
- dLambda1min(min), dLambda1max(max), signLastDeterminant(1), signFirstStepMethod(signFirstStep)
+ dLambda1min(min), dLambda1max(max), signLastDeterminant(1), signFirstStepMethod(signFirstStep),
+ signTracker(signFirstStep == CHANGE_DETERMINANT_CUMULATIVE ? TrackSign::Type::Determinant
+             : (signFirstStep == CHANGE_DETERMINANT ? TrackSign::Type::DeterminantOpenSees
+                : TrackSign::Type::DeltaLambdaStep))
 {
   // to avoid divide-by-zero error on first update() ensure numIncr != 0
   if (specNumIncrStep == 0) {
@@ -201,6 +207,10 @@ MinUnbalDispNorm::newStep(void)
       
       dLambda *= signLastDeltaLambdaStep; // base sign of load change
                                         // on what was happening last step
+    } else if (signFirstStepMethod == CHANGE_DETERMINANT_CUMULATIVE) {
+      // Cumulative Clarke-Hancock determinant sign-tracking rule (ported from Xara TrackSign)
+      dLambda *= signTracker.newStep(*theLinSOE, dLambda);
+      signLastDeterminant = signTracker.currentDetSign();
     } else {
     
       double det = theLinSOE->getDeterminant();
@@ -536,7 +546,7 @@ int
 MinUnbalDispNorm::sendSelf(int cTag,
 		    Channel &theChannel)
 {
-  Vector data(8);
+  Vector data(13);
   data(0) = dLambda1LastStep;
   data(1) = specNumIncrStep;
   data(2) = numIncrLastStep;
@@ -548,6 +558,11 @@ MinUnbalDispNorm::sendSelf(int cTag,
     data(5) = 0.0;
   data(6) = dLambda1min;
   data(7) = dLambda1max;
+  data(8) = static_cast<double>(signFirstStepMethod);
+  data(9) = signLastDeterminant;
+  data(10) = static_cast<double>(signTracker.currentPredictorSign());
+  data(11) = static_cast<double>(signTracker.currentDetSign());
+  data(12) = signTracker.hasLastDet() ? 1.0 : 0.0;
 
   if (theChannel.sendVector(this->getDbTag(), cTag, data) < 0) {
       opserr << "MinUnbalDispNorm::sendSelf() - failed to send the data\n";
@@ -561,9 +576,9 @@ int
 MinUnbalDispNorm::recvSelf(int cTag,
 		    Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
-  Vector data(8);
+  Vector data(13);
   if (theChannel.recvVector(this->getDbTag(), cTag, data) < 0) {
-      opserr << "MinUnbalDispNorm::sendSelf() - failed to send the data\n";
+      opserr << "MinUnbalDispNorm::recvSelf() - failed to recv the data\n";
       return -1;
   }      
 
@@ -580,6 +595,13 @@ MinUnbalDispNorm::recvSelf(int cTag,
     signLastDeltaLambdaStep = -1;
   dLambda1min = data(6);
   dLambda1max = data(7);
+  signFirstStepMethod = static_cast<int>(data(8));
+  signLastDeterminant = data(9);
+  signTracker = TrackSign(signFirstStepMethod == CHANGE_DETERMINANT_CUMULATIVE ? TrackSign::Type::Determinant
+                          : (signFirstStepMethod == CHANGE_DETERMINANT ? TrackSign::Type::DeterminantOpenSees
+                             : TrackSign::Type::DeltaLambdaStep));
+  signTracker.restoreState(static_cast<int>(data(10)), static_cast<int>(data(11)),
+                           0.0, deltaLambdaStep, data(12) != 0.0, true);
 
   return 0;
 }
