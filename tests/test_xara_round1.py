@@ -102,7 +102,7 @@ def test_norm_disp_and_or_unbalance_parsing(test_type, extra_args):
 @pytest.mark.parametrize("sys_name", ["UmfPack02", "SparseGenCSC"])
 def test_umfpack02_sparse_gen_csc(sys_name):
     """UmfPack02 / SparseGenCSC matches BandGeneral and supports -det and printA -sparse."""
-    def solve_frame(system_args):
+    def solve_frame(system_args, check_sparse=False):
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 3)
         ops.node(1, 0.0, 0.0)
@@ -126,11 +126,11 @@ def test_umfpack02_sparse_gen_csc(sys_name):
         ops.analysis("Static")
         assert ops.analyze(1) == 0
         u = list(ops.nodeDisp(2)) + list(ops.nodeDisp(3))
-        coo = ops.printA("-sparse", 0, "-ret")
+        coo = ops.printA("-sparse", 0, "-ret") if check_sparse else None
         return u, coo
 
-    u_ref, _ = solve_frame(["BandGeneral"])
-    u_csc, coo = solve_frame([sys_name, "-det"])
+    u_ref, _ = solve_frame(["BandGeneral"], check_sparse=False)
+    u_csc, coo = solve_frame([sys_name, "-det"], check_sparse=True)
     for a, b in zip(u_ref, u_csc):
         assert abs(a - b) < 1.0e-12
     assert len(coo["values"]) > 0
@@ -168,11 +168,26 @@ def test_gs4_matches_newmark_sdof(form_flag):
 
 
 def test_gs4_generalized_alpha_damping():
-    """GS4 with alphaF/alphaM reproduces GeneralizedAlpha high-frequency damping."""
+    """GS4 with alphaF/alphaM reproduces exact Chung-Hulbert Generalized-alpha and HHT-alpha."""
     alpha_m = 0.8
     alpha_f = 0.7
     gamma = 0.5 + alpha_m - alpha_f
     beta = 0.25 * (1.0 + alpha_m - alpha_f) ** 2
+    m_val, k_val, f_val, dt, nsteps = 1.0, 100.0, 10.0, 0.02, 40
+
+    # Exact Chung-Hulbert Generalized-alpha recurrence:
+    # M * a_{n+alpha_m} + K * u_{n+alpha_f} = F
+    u_exact, v_exact, a_exact = 0.0, 0.0, 0.0
+    c3 = 1.0 / (beta * dt * dt)
+    for _ in range(nsteps):
+        a1_pred = -v_exact / (beta * dt) + (1.0 - 0.5 / beta) * a_exact
+        lhs = m_val * alpha_m * c3 + k_val * alpha_f
+        rhs = f_val - m_val * ((1.0 - alpha_m) * a_exact + alpha_m * a1_pred) - k_val * u_exact
+        du = rhs / lhs
+        u_new = u_exact + du
+        a_new = a1_pred + c3 * du
+        v_new = v_exact + dt * ((1.0 - gamma) * a_exact + gamma * a_new)
+        u_exact, v_exact, a_exact = u_new, v_new, a_new
 
     def run(integrator_args):
         ops.wipe()
@@ -180,12 +195,12 @@ def test_gs4_generalized_alpha_damping():
         ops.node(1, 0.0)
         ops.node(2, 1.0)
         ops.fix(1, 1)
-        ops.mass(2, 1.0)
-        ops.uniaxialMaterial("Elastic", 1, 100.0)
+        ops.mass(2, m_val)
+        ops.uniaxialMaterial("Elastic", 1, k_val)
         ops.element("truss", 1, 1, 2, 1.0, 1)
         ops.timeSeries("Constant", 1)
         ops.pattern("Plain", 1, 1)
-        ops.load(2, 10.0)
+        ops.load(2, f_val)
         ops.system("BandGeneral")
         ops.numberer("Plain")
         ops.constraints("Plain")
@@ -193,13 +208,22 @@ def test_gs4_generalized_alpha_damping():
         ops.algorithm("Newton")
         ops.integrator(*integrator_args)
         ops.analysis("Transient")
-        assert ops.analyze(40, 0.02) == 0
+        assert ops.analyze(nsteps, dt) == 0
         return ops.nodeDisp(2, 1), ops.getTime()
 
-    u_ga, t_ga = run(["GeneralizedAlpha", alpha_m, alpha_f])
+    # 1. Exact Chung-Hulbert Generalized-alpha check (alpha_m=0.8, alpha_f=0.7)
     u_gs4, t_gs4 = run(["GS4", gamma, beta, alpha_f, alpha_m])
-    assert abs(t_gs4 - t_ga) < 1.0e-12
-    assert abs(u_gs4 - u_ga) < 1.0e-10
+    assert abs(t_gs4 - nsteps * dt) < 1.0e-12
+    assert abs(u_gs4 - u_exact) < 1.0e-12
+
+    # 2. HHT-alpha equivalence check (alpha_m=1.0, alpha_f=0.8) against OpenSees HHT
+    hht_alpha = 0.8
+    hht_gamma = 1.5 - hht_alpha
+    hht_beta = 0.25 * (2.0 - hht_alpha) ** 2
+    u_hht, t_hht = run(["HHT", hht_alpha])
+    u_gs4_hht, t_gs4_hht = run(["GS4", hht_gamma, hht_beta, hht_alpha, 1.0])
+    assert abs(t_gs4_hht - t_hht) < 1.0e-12
+    assert abs(u_gs4_hht - u_hht) < 1.0e-10
 
 
 def test_displacement_path_inline_and_file(tmp_path):
