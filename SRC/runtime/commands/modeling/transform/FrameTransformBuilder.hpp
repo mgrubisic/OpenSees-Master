@@ -65,15 +65,22 @@ public:
       if (strstr(name, "Linear") != nullptr)
         return new LinearFrameTransf<nn, ndf> (tag, vz, offset_array, offset_flags);
 
+      else if (strcmp(name, "CorotationalBattini") == 0) {
+        return new EuclidFrameTransf<nn, ndf, BattiniIsometry<nn>> (tag, vz, offset_array, offset_flags);
+      }
       else if (strcmp(name, "Corotational") == 0) {
-        if constexpr (ndf == 6)
+        if constexpr (nn == 2 && ndf == 6)
           return new SouzaFrameTransf<nn, ndf> (tag, vz, offset_array, offset_flags);
-        else 
-          return nullptr;
+        else
+          return new EuclidFrameTransf<nn, ndf, RankinIsometry<nn>> (tag, vz, offset_array, offset_flags);
       }
 
-      else if (strstr(name, "PDelta") != nullptr)
-        return new PDeltaFrameTransf<nn, ndf> (tag, vz, offset_array, offset_flags);
+      else if (strstr(name, "PDelta") != nullptr) {
+        if constexpr (nn == 2)
+          return new PDeltaFrameTransf<nn, ndf> (tag, vz, offset_array, offset_flags);
+        else
+          return new LinearFrameTransf<nn, ndf> (tag, vz, offset_array, offset_flags);
+      }
 
       else if (strcmp(name, "Corotational02") == 0 || strcmp(name, "Isometric") == 0 || strstr(name, "Rigid") != nullptr)
       {
@@ -100,7 +107,7 @@ public:
     virtual void 
     Print(OPS_Stream&s, int flag) {
       if (flag == OPS_PRINT_PRINTMODEL_JSON) {
-        s << OPS_PRINT_JSON_MATE_INDENT << "{";
+        s << "\t\t" << "{";
         s << "\"name\": " << this->getTag() << ", ";
         s << "\"type\": \"" << name << "\"";
         s << ", ";

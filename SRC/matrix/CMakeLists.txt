@@ -19,3 +19,4 @@ target_sources(OPS_Matrix
 
 
 target_include_directories(OPS_Matrix PUBLIC ${CMAKE_CURRENT_LIST_DIR})
+add_subdirectory(routines)

@@ -7,13 +7,20 @@
 target_sources(OPS_Element
     PRIVATE
     Brick.cpp
+    Brick02.cpp
     Twenty_Node_Brick.cpp
+    TotalLagrangianFD8NodeBrick.cpp
+    TotalLagrangianFD20NodeBrick.cpp
     shp3d.cpp
     BbarBrick.cpp
     BbarBrickWithSensitivity.cpp
     PUBLIC
     Brick.h
+    Brick02.h
     Twenty_Node_Brick.h
+    TotalLagrangianHex.hpp
+    TotalLagrangianFD8NodeBrick.h
+    TotalLagrangianFD20NodeBrick.h
     shp3d.h
     BbarBrick.h
     BbarBrickWithSensitivity.h

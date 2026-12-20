@@ -92,6 +92,8 @@ extern void *OPS_ElasticSection(void);
 extern void *OPS_ElasticBDShearSection2d(void);
 extern void *OPS_ElasticWarpingShearSection2d();
 extern void *OPS_ElasticTubeSection3d(void);
+extern void *OPS_ElasticFrameSection(void);
+extern void *OPS_FrameFiberSection(void);
 extern void *OPS_WFSection2d(void);
 extern void *OPS_RCCircularSection(void);
 extern void *OPS_RCSection2d(void);
@@ -199,6 +201,22 @@ TclModelBuilderSectionCommand (ClientData clientData, Tcl_Interp *interp, int ar
       if (theMat != 0) 
 	theSection = (SectionForceDeformation *)theMat;
       else 
+	return TCL_ERROR;
+    }
+
+    else if (strcmp(argv[1],"ElasticFrame") == 0) {
+      void *theMat = OPS_ElasticFrameSection();
+      if (theMat != 0)
+	theSection = (SectionForceDeformation *)theMat;
+      else
+	return TCL_ERROR;
+    }
+
+    else if (strcmp(argv[1],"FrameFiber") == 0) {
+      void *theMat = OPS_FrameFiberSection();
+      if (theMat != 0)
+	theSection = (SectionForceDeformation *)theMat;
+      else
 	return TCL_ERROR;
     }
 

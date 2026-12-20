@@ -1,22 +1,16 @@
 //===----------------------------------------------------------------------===//
 //
 //                                   xara
-//                              https://xara.so
 //
 //===----------------------------------------------------------------------===//
-//
-// Copyright (c) 2025, Claudio M. Perez
-// All rights reserved.  No warranty, explicit or implicit, is provided.
-//
-// This source code is licensed under the BSD 2-Clause License.
-// See LICENSE file or https://opensource.org/licenses/BSD-2-Clause
-//
+//                              https://xara.so
 //===----------------------------------------------------------------------===//
 //
 // Description: Versor implements a unit-normalized quaternion.
 //
 #pragma once
 #include <cmath>
+#include <type_traits>
 #include <Vector3D.h>
 #include <Matrix3D.h>
 
@@ -28,14 +22,33 @@ struct Versor {
   double   scalar;
 
   template<typename Vec3T>
-  static inline Versor from_vector(const Vec3T  &);
+  static inline Versor from_vector(const Vec3T  &) noexcept;
 
   static inline Versor from_matrix(const Matrix3D  &);
 
   template <typename Vec3T>
   inline Vec3T 
   rotate(const Vec3T& u) const {
-    return u + 2.0 * vector.cross( scalar*u + vector.cross(u) );
+    return u + vector.cross( u*scalar + vector.cross(u) ) * 2.0;
+  }
+
+  Versor slerp(const Versor& other, double t) const
+  {
+    if (t < 1e-8)
+      return *this;
+    if (t > 1.0 - 1e-8)
+      return other;
+
+    double c = std::acos(scalar * other.scalar + vector.dot(other.vector));
+    if (c < 1e-8)
+      return *this;
+    double a = std::sin((1.0-t)*c) / std::sin(c);
+    double b = std::sin(t*c) / std::sin(c);
+
+    return {
+      vector * a + other.vector * b,
+      a * scalar + b * other.scalar,
+    };
   }
 
   inline void 
@@ -106,7 +119,85 @@ struct Versor {
   }
 };
 
+static_assert(std::is_trivially_copyable<Versor>::value, "Versor must be trivially copyable");
+
+inline Versor
+Versor::from_matrix(const Matrix3D &R)
+{
+  //===--------------------------------------------------------------------===//
+  // Form a normalized quaternion (Versor) from a proper orthogonal matrix
+  // using Spurrier's algorithm
+  //===--------------------------------------------------------------------===//
+  Versor q;
+
+  // Trace of the rotation R
+  const double trR = R(0,0) + R(1,1) + R(2,2);
+
+  // a = max([trR R(0,0) R(1,1) R(2,2)]);
+  double a = trR;
+  for (int i = 0; i < 3; i++)
+    if (R(i,i) > a)
+      a = R(i,i);
+
+  if (a == trR) {
+    q.scalar = std::sqrt(1.0 + a)*0.5;
+
+    for (int i = 0; i < 3; i++) {
+      int j = (i+1)%3;
+      int k = (i+2)%3;
+      q.vector[i] = (R(k,j) - R(j,k))/(4.0*q.scalar);
+    }
+  }
+  else {
+    for (int i = 0; i < 3; i++)
+      if (a == R(i,i)) {
+        int j = (i+1)%3;
+        int k = (i+2)%3;
+
+        q.vector[i] = std::sqrt(std::max(a*0.5 + (1.0 - trR)/4.0, 0.0));
+        q.scalar    = (R(k,j) - R(j,k))/(4.0*q.vector[i]);
+        q.vector[j] = (R(j,i) + R(i,j))/(4.0*q.vector[i]);
+        q.vector[k] = (R(k,i) + R(i,k))/(4.0*q.vector[i]);
+      }
+  }
+  return q;
+}
+
+template<typename Vec3T>
+inline Versor
+Versor::from_vector(const Vec3T  &theta) noexcept
+{
+  double angle2 = 0.0;
+  for (int i=0; i<3; i++)
+    angle2 += theta[i]*theta[i];
+
+  double angle = std::sqrt(angle2);
+
+  Versor q;
+  double sc, cs;
+  if (angle2 < 1e-12) {
+    sc = 0.5 - angle2 / 48.0; // + angle2*angle2 / 3840.0 - angle2*angle2*angle2 / 362880.0;
+    cs = 1.0 - angle2 /  8.0; // + angle2*angle2 / 384.0 - angle2*angle2*angle2 / 40320.0;
+  }
+  else {
+    sc = std::sin(angle*0.5) / angle;
+    cs = std::cos(angle*0.5);
+  }
+
+  for (int i = 0; i < 3; i++)
+    q.vector[i] = theta[i] * sc;
+
+  q.scalar = cs;
+  return q;
+}
+
+inline constexpr Versor
+operator*(const Versor &qa, const Versor &qb) noexcept
+{
+  return Versor{
+    (qb.vector * qa.scalar) + (qa.vector * qb.scalar) + qa.vector.cross(qb.vector), // vector
+    qa.scalar * qb.scalar - qa.vector.dot(qb.vector) // scalar
+  };
+}
+
 } //  namespace OpenSees
-
-#include "Versor.tpp"
-

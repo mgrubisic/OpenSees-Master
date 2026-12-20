@@ -213,6 +213,9 @@
 #include "ElasticBDShearSection2d.h"
 #include "ElasticShearSection3d.h"
 #include "ElasticTubeSection3d.h"
+#include "ElasticLinearFrameSection3d.h"
+#include "FrameFiberSection3d.h"
+#include "FrameSectionAdapter.h"
 #include "ElasticWarpingShearSection2d.h"
 #include "GenericSection1d.h"
 //#include "GenericSectionNd.h"
@@ -456,6 +459,12 @@
 #include "dispBeamColumn/DispBeamColumn3dThermal.h"
 #include "shell/ShellMITC4.h"
 #include "shell/ShellMITC9.h"
+#include "shell/IGAShellMITC9.h"
+#include "shell/ShellANDeS.h"
+#include "brick/Brick02.h"
+#include "brick/TotalLagrangianFD8NodeBrick.h"
+#include "brick/TotalLagrangianFD20NodeBrick.h"
+#include "Frame/MixedFrame3d.h"
 #include "shell/ShellDKGQ.h"   //Added by Lisha Wang, Xinzheng Lu, Linlin Xie, Song Cen & Quan Gu
 #include "shell/ShellNLDKGQ.h" //Added by Lisha Wang, Xinzheng Lu, Linlin Xie, Song Cen & Quan Gu
 #include "shell/ShellDKGT.h"
@@ -1040,6 +1049,18 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
       
     case ELE_TAG_Brick:
       return new Brick();
+
+    case ELE_TAG_Brick02:
+      return new Brick02();
+
+    case ELE_TAG_TotalLagrangianFD8NodeBrick:
+      return new TotalLagrangianFD8NodeBrick();
+
+    case ELE_TAG_TotalLagrangianFD20NodeBrick:
+      return new TotalLagrangianFD20NodeBrick();
+
+    case ELE_TAG_MixedFrame3d:
+      return new MixedFrame3d();
       
     case ELE_TAG_SSPquad:          
       return new SSPquad();
@@ -1129,6 +1150,12 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
 
     case ELE_TAG_ShellMITC9:
       return new ShellMITC9();
+
+    case ELE_TAG_IGAShellMITC9:
+      return new IGAShellMITC9();
+
+    case ELE_TAG_ShellANDeS:
+      return new ShellANDeS();
       
     case ELE_TAG_ShellDKGQ:      //Added by Lisha Wang, Xinzheng Lu, Linlin Xie, Song Cen & Quan Gu
       return new ShellDKGQ();  //Added by Lisha Wang, Xinzheng Lu, Linlin Xie, Song Cen & Quan Gu
@@ -2197,6 +2224,15 @@ FEM_ObjectBrokerAllClasses::getNewSection(int classTag)
 	     
 	case SEC_TAG_ElasticTube3d:
 	     return new ElasticTubeSection3d();
+
+	case SEC_TAG_ElasticLinearFrameSection3d:
+	     return new OpenSees::ElasticLinearFrameSection3d();
+
+	case SEC_TAG_FrameFiberSection3d:
+	     return new OpenSees::FrameFiberSection3d();
+
+	case SEC_TAG_FrameSectionAdapter:
+	     return new OpenSees::FrameSectionAdapter();
 
     case SEC_TAG_ElasticWarpingShear2d:
       return new ElasticWarpingShearSection2d();

@@ -5,13 +5,14 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Copyright (c) 2025, Claudio M. Perez
+// Copyright (c) 2025, OpenSees/Xara Developers
 // All rights reserved.  No warranty, explicit or implicit, is provided.
 //
 // This source code is licensed under the BSD 2-Clause License.
 // See LICENSE file or https://opensource.org/licenses/BSD-2-Clause
 //
 //===----------------------------------------------------------------------===//
+//
 #pragma once
 #include "Vector3D.h"
 #include "VectorND.h"
@@ -46,6 +47,11 @@ public:
      vector(v)
   {
     Utility::dLogConst(angle, eta, mu);
+  }
+
+  inline Matrix3D
+  matrix() const noexcept {
+    return ExpSO3(vector);
   }
 
   inline Matrix3D

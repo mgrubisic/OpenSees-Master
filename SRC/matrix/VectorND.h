@@ -1,15 +1,26 @@
 //===----------------------------------------------------------------------===//
 //
 //                                   xara
-//                              https://xara.so
 //
 //===----------------------------------------------------------------------===//
+//                              https://xara.so
+//===----------------------------------------------------------------------===//
 //
-// Copyright (c) 2025, Claudio M. Perez
-// All rights reserved.  No warranty, explicit or implicit, is provided.
+//  This code is influenced by the following sources
+//   list initialization:
+//   - https://stackoverflow.com/questions/42068882/list-initialization-for-a-matrix-class
 //
-// This source code is licensed under the BSD 2-Clause License.
-// See LICENSE file or https://opensource.org/licenses/BSD-2-Clause
+//   style/practices
+//   - https://quuxplusone.github.io/blog/2021/04/03/static-constexpr-whittling-knife/
+//  
+//   Operator overloading / semantics
+//   - https://stackoverflow.com/questions/9851188/does-it-make-sense-to-use-move-semantics-for-operator-and-or-operator/9851423#9851423
+//
+//   compile-time template restrictions/concepts:
+//   - https://codereview.stackexchange.com/questions/259038/compile-time-matrix-class
+//     (C++ 20)
+//   - https://github.com/calebzulawski/cotila/
+//     (C++ 17)
 //
 //===----------------------------------------------------------------------===//
 //
@@ -22,6 +33,18 @@
 #include <Vector.h>
 #include <Matrix.h>
 
+#ifndef NO_XARA_VECTOR_FRIENDS
+#define XARA_VECTOR_FRIENDS
+#endif
+
+
+#if defined(__GNUC__) || defined(__clang__)
+#  define XARA_VECTOR_INLINE [[gnu::always_inline]] inline
+#elif defined(_MSC_VER)
+#  define XARA_VECTOR_INLINE __forceinline
+#else
+#  define XARA_VECTOR_INLINE inline
+#endif
 
 namespace OpenSees {
 
@@ -36,6 +59,14 @@ struct VectorND {
   operator Vector() { return Vector(values, N);}
 
   template<int n, int m, typename> friend struct MatrixND;
+
+  static VectorND<N> 
+  Basis(int i) 
+  {
+    VectorND<N> v{};
+    v(i) = 1.0;
+    return v;
+  }
 
   //
   template <int ir, int nr> inline void
@@ -54,16 +85,25 @@ struct VectorND {
   VectorND<nr> 
   extract(int a) noexcept;
 
-  int
+  XARA_VECTOR_INLINE int
   addVector(const T thisFact, const VectorND<N> &other, const T otherFact) noexcept;
 
-  VectorND<N> &addCross(const VectorND<N>& a, const VectorND<N> &b, double fact = 1.0) {
+  XARA_VECTOR_INLINE VectorND<N> &
+  addCrossProduct(const VectorND<N>& a, const VectorND<N> &b, double fact = 1.0) noexcept {
     static_assert(N == 3);
     values[0] += fact * (a.values[1] * b.values[2] - a.values[2] * b.values[1]);
     values[1] += fact * (a.values[2] * b.values[0] - a.values[0] * b.values[2]);
     values[2] += fact * (a.values[0] * b.values[1] - a.values[1] * b.values[0]);
     return *this;
   }
+
+  template <int NC>
+  XARA_VECTOR_INLINE  void
+  addMatrixVector(const MatrixND<N, NC, double> &m, const VectorND<NC>& v, double otherFact) noexcept;
+
+  template <int NC>
+  XARA_VECTOR_INLINE  void
+  addMatrixVector(double thisFact, const MatrixND<N, NC, double> &m, const VectorND<NC>& v, double otherFact) noexcept;
 
 #ifdef XARA_VECTOR_FRIENDS
   template <int NC>
@@ -74,6 +114,11 @@ struct VectorND {
   inline int
   addMatrixTransposeVector(double thisFact, const MatrixND<NR, N, double> &m, 
                            const Vector &v, double otherFact);
+
+  template <int NR>
+  inline int
+  addMatrixTransposeVector(const MatrixND<NR, N, double> &m, 
+                           const VectorND<NR>& v, double otherFact);
 
   inline int
   addMatrixVector(const double thisFact, const Matrix &m, const Vector &v, const double otherFact);
@@ -93,14 +138,16 @@ struct VectorND {
       item = value;
   }
 
-  constexpr inline void
+  XARA_VECTOR_INLINE constexpr void
   zero() {
     for (T& item : values )
       item = 0.0;
   }
 
+  inline constexpr T sum() const noexcept;
+
   template<typename VecT>
-  constexpr T
+  XARA_VECTOR_INLINE constexpr T
   dot(const VecT &other) const noexcept {
     T sum = 0.0;
     for (index_t i = 0; i < N; ++i)
@@ -111,7 +158,7 @@ struct VectorND {
 
   // Tensor product, also known as the "bun" product
   template <int nc>
-  constexpr inline MatrixND<N,nc,double>
+  XARA_VECTOR_INLINE constexpr MatrixND<N,nc,double>
   bun(const VectorND<nc> &other) const noexcept {
     if constexpr (N == 3 && nc == 3)
       return MatrixND<N,nc,double> {{
@@ -131,9 +178,22 @@ struct VectorND {
     }
   }
 
+  template <int nc>
+  XARA_VECTOR_INLINE constexpr MatrixND<N,nc,double>
+  bun(const VectorND<nc> &other, double scale) const noexcept {
+
+    MatrixND<N,nc,double> prod;
+
+    for (index_t j = 0; j < nc; ++j)
+      for (index_t i = 0; i < this->size(); ++i)
+        prod(i,j) = values[i] * other.values[j] * scale;
+
+    return prod;
+  }
+
   // Return the cross product this vector with another vector, b.
   template <class VecB, class VecC>
-  constexpr void 
+  XARA_VECTOR_INLINE constexpr void 
   cross(const VecB& b, VecC& c) const noexcept {
     static_assert(N == 3, "Cross product is only defined for 3D vectors.");
     c[0] = values[1] * b[2] - values[2] * b[1];
@@ -163,9 +223,9 @@ struct VectorND {
   
   inline double 
   normalize() {
-    double n = norm();
+    const double n = norm();
 
-    if (n != 0.0)
+    if (n != 0.0) [[unlikely]]
       for (index_t i=0; i<N; i++)
         values[i] /= n;
 
@@ -187,11 +247,13 @@ struct VectorND {
 
   inline constexpr T&
   operator()(index_t index) noexcept {
+    assert(index >= 0 && index < N);
     return values[index];
   }
 
   inline constexpr const T&
   operator()(index_t index) const noexcept {
+    assert(index >= 0 && index < N);
     return values[index];
   }
 
@@ -252,7 +314,7 @@ struct VectorND {
   }
 
   template <class VecT>
-  VectorND<N> operator+(const VecT &right) const noexcept {
+  constexpr VectorND<N> operator+(const VecT &right) const noexcept {
     VectorND<N> res {*this};
     res += right;
     return res;

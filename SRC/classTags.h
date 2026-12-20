@@ -377,6 +377,10 @@
 #define SEC_TAG_CreepSection 38
 #define SEC_TAG_ASDCoupledHinge3D 39
 #define SEC_TAG_PipeSection 40
+#define SEC_TAG_ElasticLinearFrameSection3d 41
+#define SEC_TAG_FrameFiberSection3d         42
+#define SEC_TAG_FrameSolidSection3d         43
+#define SEC_TAG_FrameSectionAdapter         44
 
 #define SEC_TAG_MCFTFiberSection2d 7601
 
@@ -916,6 +920,14 @@
 #define ELE_TAG_TenNodeTetrahedronUP       273
 #define ELE_TAG_SSPtetUP                   274
 #define ELE_TAG_Tri31UP                    275
+#define ELE_TAG_Brick02                    276
+#define ELE_TAG_ShellANDeS                 277
+#define ELE_TAG_IGAShellMITC9              278
+#define ELE_TAG_ExactFrame3d               279
+#define ELE_TAG_MixedFrame3d               280
+#define ELE_TAG_PrismFrame3d               281
+#define ELE_TAG_ForceFrame3d               282
+#define ELE_TAG_ShearFrame3d               283
 
 #define FRN_TAG_Coulomb            1
 #define FRN_TAG_VelDependent       2

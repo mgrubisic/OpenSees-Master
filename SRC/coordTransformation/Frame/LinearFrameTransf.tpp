@@ -1,26 +1,20 @@
 //===----------------------------------------------------------------------===//
 //
 //                                   xara
-//                              https://xara.so
+//                             https://xara.dev
 //
-//===----------------------------------------------------------------------===//
-//
-// Copyright (c) 2025, Claudio M. Perez
-// All rights reserved.  No warranty, explicit or implicit, is provided.
-//
-// This source code is licensed under the BSD 2-Clause License.
-// See LICENSE file or https://opensource.org/licenses/BSD-2-Clause
+//----------------------------------------------------------------------------//
 //
 // Please cite the following resource in any derivative works:
 //
-// Perez, C.M., and Filippou F.C.. "On Nonlinear Geometric Transformations
+// [1] Perez, C.M., and Filippou F.C.. "On Nonlinear Geometric Transformations
 //     of Finite Elements" Int. J. Numer. Meth. Engrg. 2024; 
 //     https://doi.org/10.1002/nme.7506
 //
 //===----------------------------------------------------------------------===//
-
 //
-// Description: LinearFrameTransf is a linear
+// Description: This file contains the implementation for the
+// LinearFrameTransf class. LinearFrameTransf is a linear
 // transformation for a space frame between the global
 // and basic coordinate systems
 //
@@ -40,14 +34,14 @@
 namespace OpenSees {
 
 static inline MatrixND<3,3>
-FrameOrientationGradient(const Vector3D& xi,
+FrameOrientationGradient(const Vector3D& xi, 
                          const Vector3D& xj, 
                          const Vector3D& vz,
                          int di, int dj, int dv)
 {
   Vector3D v1  = xj - xi;
-  const double L     = v1.norm();
-  Vector3D e1  = v1/L;
+  const double L = v1.norm();
+  Vector3D e1    = v1/L;
 
   Vector3D v2  = vz.cross(e1);
 
@@ -67,12 +61,12 @@ FrameOrientationGradient(const Vector3D& xi,
 
   double   dL  = 1/L*(xj - xi).dot(dxj - dxi);
   Vector3D dv1 = dxj - dxi;
-  Vector3D de1 = 1/(L*L)*(dv1*L - v1*dL);
+  Vector3D de1 = (dv1*L - v1*dL) * (1.0/(L*L));
 
   double L2    = v2.norm();
   Vector3D dv2 = dvz.cross(e1) + vz.cross(de1);
   double dL2   = 1/L2*v2.dot(dv2);
-  Vector3D de2 = 1/(L2*L2)*(dv2*L2 - v2*dL2);
+  Vector3D de2 = (dv2*L2 - v2*dL2) * (1.0/(L2*L2));
 
   Vector3D de3 = de1.cross(e2) + e1.cross(de2);
 
@@ -103,13 +97,16 @@ LinearFrameTransf<nn,ndf>::LinearFrameTransf(int tag,
     L(0.0),
     offsets{nullptr},
     offset_flags(offset_flags),
+    xi{},
+    xj{},
+    vz{vecxz},
     u_init{nullptr}, 
     initialDispChecked(false)
 {
   R.zero();
 
-  for (int i=0; i<3; i++)
-    vz[i] = vecxz[i];
+  // for (int i=0; i<3; i++)
+  //   vz[i] = vecxz[i];
 
   R(0,2) = vz(0);
   R(1,2) = vz(1);
@@ -173,6 +170,9 @@ LinearFrameTransf<nn,ndf>::initialize(std::array<Node*, nn>& new_nodes)
   }
 
   // Check for initial displacements at nodes
+  if (offset_flags & NoTranInitDisp)
+    initialDispChecked = true;
+
   if (initialDispChecked == false) {
     for (int i = 0; i<nn; i++) {
       const Vector &u = nodes[i]->getDisp();
@@ -261,12 +261,12 @@ LinearFrameTransf<nn,ndf>::getDeformedLength()
 
 template <int nn, int ndf>
 int
-LinearFrameTransf<nn,ndf>::update()
+LinearFrameTransf<nn,ndf>::update() noexcept
 {
   constexpr Vector3D iv{1, 0, 0};
 
-  Du  = this->pullPosition<&Node::getTrialDisp>(nn-1);
-  Du -= this->pullPosition<&Node::getTrialDisp>(0);
+  Du  = this->pullPosition(nn-1);
+  Du -= this->pullPosition(0);
 
   for (int node =0 ; node < nn; node++) {
     const Vector& u = nodes[node]->getTrialDisp();
@@ -276,6 +276,7 @@ LinearFrameTransf<nn,ndf>::update()
         ur[node][i] += R(j,i) * u[3+j];
     }
 
+    // subtract the chord rotation from the nodal rotations
     ur[node].addCrossProduct(iv, Du, -1.0/L);
   }
   return 0;
@@ -290,13 +291,16 @@ LinearFrameTransf<nn,ndf>::pull(VectorND<nn*ndf>& ul,
              int offset_flags) 
 {
 
+  // VectorND<nn * ndf> ul = ug;
+
+
   // (1)
 
   // (2) Global offsets
   //
   // Do ui -= ri x wi
   if constexpr (ndf >= 6)
-    if (offset && !(offset_flags&OffsetLocal)) [[unlikely]] {
+    if (offset && !(offset_flags&OffsetLocal))  {
       const std::array<Vector3D, nn>& offsets = *offset;
       for (int i=0; i<nn; i++) {
 
@@ -317,7 +321,7 @@ LinearFrameTransf<nn,ndf>::pull(VectorND<nn*ndf>& ul,
   // 4) Offsets
   // Do ul -= R^ri x wi
   if constexpr (ndf >= 6)
-    if (offset && (offset_flags&OffsetLocal)) [[unlikely]] {
+    if (offset && (offset_flags&OffsetLocal))  {
       const std::array<Vector3D, nn>& offsets = *offset;
       for (int i=0; i<nn; i++) {
 
@@ -329,7 +333,7 @@ LinearFrameTransf<nn,ndf>::pull(VectorND<nn*ndf>& ul,
     }
 
   // (5) Isometry
-  // TODO (nn>2)
+  // TODO(nn>2)
   constexpr static Vector3D iv {1,0,0};
   Vector3D uI = ul.template extract<3>(0);
   Vector3D Du = ul.template extract<3>((nn-1)*ndf) - uI;
@@ -346,6 +350,7 @@ LinearFrameTransf<nn,ndf>::pull(VectorND<nn*ndf>& ul,
 
   return 0;
 }
+
 
 template <int nn, int ndf>
 VectorND<nn*ndf>
@@ -378,6 +383,38 @@ LinearFrameTransf<nn,ndf>::getNodePosition(int node)
 
 template <int nn, int ndf>
 Vector3D
+LinearFrameTransf<nn,ndf>::getNodeLocation(int node)
+{
+  const Vector& Xn = nodes[node]->getCrds();
+  const Vector& X0 = nodes[0]->getCrds();
+
+  Vector3D dX {
+    Xn[0] - X0[0],
+    Xn[1] - X0[1],
+    Xn[2] - X0[2]
+  };
+
+  if (offsets != nullptr) {
+    dX += (*offsets)[node];
+    dX -= (*offsets)[0];
+  }
+
+  // Reference position and relative displacement, both in local axes.
+  Vector3D xn = R^dX;
+  xn += this->pullPosition(node);
+  xn -= this->pullPosition(0);
+
+  // Remove transverse chord displacement; retain axial extension.
+  const double xi = double(node)/double(nn - 1);
+  xn[1] -= xi*Du[1];
+  xn[2] -= xi*Du[2];
+
+  return xn;
+}
+
+
+template <int nn, int ndf>
+Vector3D
 LinearFrameTransf<nn,ndf>::getNodeRotationLogarithm(int node)
 {
   return ur[node];
@@ -389,86 +426,103 @@ LinearFrameTransf<nn,ndf>::getNodeRotationLogarithm(int node)
 //
 template <int nn, int ndf>
 int
-LinearFrameTransf<nn,ndf>::push(VectorND<nn*ndf>&p, Operation op)
+LinearFrameTransf<nn,ndf>::push(VectorND<nn*ndf>&p, int op)
 {
-  VectorND<nn*ndf> pa = p; // NOTE
+  VectorND<nn*ndf>& pa = p; // NOTE
   constexpr Vector3D iv{1, 0, 0};
 
-  // 1.1) Sum of moments: m = sum_i mi + sum_i (xi x ni)
-  Vector3D m{};
-  for (int i=0; i<nn; i++) {
-    // m += mi
-    for (int j=0; j<3; j++)
-      m[j] += p[i*ndf+3+j];
+  // 5) Element Parameters
+  // no-op
 
-    const Vector3D n = Vector3D{p[i*ndf+0], p[i*ndf+1], p[i*ndf+2]};
-    m.addVector(1, iv.cross(n), double(i)/double(nn-1)*L);
+
+  //
+  // 4.1) Isometry
+  //
+  if (op & Transform::Adjoint) {
+    // 1.1) Sum of moments: m = sum_i mi + sum_i (xi x ni)
+    Vector3D m{};
+    for (int i=0; i<nn; i++) {
+      // m += mi
+      for (int j=0; j<3; j++)
+        m[j] += p[i*ndf+3+j];
+
+      const Vector3D n = Vector3D{p[i*ndf+0], p[i*ndf+1], p[i*ndf+2]};
+      m.addVector(1, iv.cross(n), double(i)/double(nn-1)*L);
+    }
+    const Vector3D ixm = iv.cross(m);
+
+    // 1.2) Adjust shear/torsion
+    for (int i=0; i<nn; i++) {
+      pa.assemble(i*ndf,  ixm,  (i? 1.0:-1.0)/L);
+      pa[i*ndf+3] += m[0]*(i? -1.0:1.0)*0.5;
+    }
   }
-  const Vector3D ixm = iv.cross(m);
 
-  // 1.2) Adjust force part
-  for (int i=0; i<nn; i++) {
-    pa.assemble(i*ndf,  ixm,  (i? 1.0:-1.0)/L);
-    pa[i*ndf+3] += m[0]*(i? -1.0:1.0)*0.5;
-  }
-
-  if (op == Operation::Isometry)
-    return 0;
-
-  // 2) Rotate and do joint offsets
-  p = this->FrameTransform<nn,ndf>::pushConstant(pa);
+  // 2.2) and 1) Rotate and do joint offsets
+  if (op & Transform::Rotation)
+    this->FrameTransform<nn,ndf>::pushRotationOffset(pa, R);
   return 0;
 }
 
+
+#if 0
+#else
 template <int nn, int ndf>
 int
 LinearFrameTransf<nn,ndf>::push(MatrixND<nn*ndf,nn*ndf>&kb, 
                                 const VectorND<nn*ndf>&, 
-                                Operation op)
+                                int op)
 {
 
   static constexpr Vector3D axis{1, 0, 0};
+  static constexpr Matrix3D I {1,0,0,
+                               0,1,0,
+                               0,0,1};
   static constexpr Matrix3D ix  = Hat(Vector3D{1, 0, 0});
   static constexpr Matrix3D ioi = axis.bun(Vector3D{1, 0, 0});
+  const Matrix3D R = (op & Transform::Rotation) ? this->R : I;
   const Matrix3D RT = R.transpose();
-  const Matrix3D ixRT = ix*RT;
+  const Matrix3D ixRT = (op & Transform::Adjoint) ? ix*RT : Matrix3D{0.0};
 
   MatrixND<nn*ndf,nn*ndf> A{};
-  if constexpr (ndf > 6)
-    A.addDiagonal(1.0);
+  A.addDiagonal(1.0);
 
   {
     MatrixND<3,ndf> Gb{};
     Gb.template insert<0, 3>(ioi*RT, 0.5);
-    Repeat<nn> ([&](auto a_) {
-      constexpr static int a = a_.value;
-      A.template insert<a*ndf  , a*ndf  >(RT);
-      A.template insert<a*ndf+3, a*ndf+3>(RT);
-      Repeat<nn> ([&](auto b_) {
-        constexpr static int b = b_.value;
+    for (int a = 0; a < nn; ++a) {
+      A.insert(RT, a*ndf,     a*ndf,     1.0);
+      A.insert(RT, a*ndf + 3, a*ndf + 3, 1.0);
+      for (int b = 0; b < nn; ++b) {
+        if (b == 0)
+          Gb.insert(ixRT, 0, 0, -1.0/L);
+        else if (b == nn - 1)
+          Gb.insert(ixRT, 0, 0,  1.0/L);
+        else {
+          Matrix3D Z{};
+          Gb.insert(Z, 0, 0, 0.0);
+        }
 
-        // TODO(nn>2): Interpolate coordinate
-        if constexpr (b == 0)
-          Gb.template insert<0,0>(ixRT, -1/L);
-        else if constexpr (b == nn-1)
-          Gb.template insert<0,0>(ixRT,  1/L);
+        A.assemble(ix*Gb, a*ndf,     b*ndf,  double(a)/double(nn-1)*L);
+        A.assemble(   Gb, a*ndf + 3, b*ndf, -1.0);
+      }
+    }
 
-        // TODO(nn>2): Interpolate coordinate
-        A.assemble(ix*Gb, a*ndf  , b*ndf,  double(a)/double(nn-1)*L);
-        A.assemble(   Gb, a*ndf+3, b*ndf, -1.0);
-      });
-    });
+    // MatrixND<nn*ndf,nn*ndf> kl = kb;
+    // kb.addMatrixTripleProduct(0, A, kl, 1);
+    const MatrixND<nn*ndf,nn*ndf> KA = kb*A;
+    kb.addMatrixTransposeProduct(0.0, A, KA, 1.0);
   }
 
-  // MatrixND<nn*ndf,nn*ndf> kl = kb;
-  const MatrixND<nn*ndf,nn*ndf> KA = kb*A;
-  kb.addMatrixTransposeProduct(0.0, A, KA, 1.0);
-
-  if (offsets != nullptr) [[unlikely]]
+  //
+  // 1) Offsets
+  //
+  if (op & Transform::Offset && offsets != nullptr) 
     this->pushOffsets(kb, *offsets);
 
   return 0;
 }
+#endif
 
 
 template <int nn, int ndf>
@@ -546,7 +600,7 @@ LinearFrameTransf<nn,ndf>::pushGrad(VectorND<nn*ndf>& dp,
   double doneOverL = -dL/(L*L);
 
   constexpr Vector3D iv{1, 0, 0};
-
+#if 1
   // 1.1) Sum of moments: m = sum_i mi + sum_i (xi x ni)
   Vector3D m{};
   for (int i=0; i<nn; i++) {
@@ -562,24 +616,26 @@ LinearFrameTransf<nn,ndf>::pushGrad(VectorND<nn*ndf>& dp,
   // 1.2) Adjust force part
   for (int i=0; i<nn; i++)
     dp.assemble(i*ndf,  ixm,  (i? 1.0:-1.0)*doneOverL);
-
+#else 
+#endif
 
   // 2) Rotate and do joint offsets
 
   //
   // dp = T_{lg}' pl
   //
-  int dv = 0; // TODO
+  int dv = 0; // TODO(sensitivity)
   int di = nodes[0]->getCrdsSensitivity();
   int dj = nodes[1]->getCrdsSensitivity();
 
+  // Matrix3D R = this->getRotationMatrix();
   for (int i=0; i<nn; i++) {
     const int base = i * ndf;
     dp.assemble(base,    R*Vector3D{dp[base  ], dp[base+1], dp[base+2]}, 1.0);
     dp.assemble(base+3,  R*Vector3D{dp[base+3], dp[base+4], dp[base+5]}, 1.0);
   }
 
-  this->push(pl, Operation::Isometry);
+  this->push(pl, Transform::Adjoint); //Isometry); //
   Matrix3D dR = FrameOrientationGradient(xi, xj, vz, di, dj, dv);
   
   for (int i=0; i<nn; i++) {
@@ -614,8 +670,11 @@ LinearFrameTransf<nn,ndf>::pullFixedGrad(VectorND<nn*ndf>& du)
 
   int dv = 0; // TODO(sensitivity)
 
+  // TODO(sensitivity)
   int di = nodes[0]->getCrdsSensitivity();
   int dj = nodes[1]->getCrdsSensitivity();
+
+
 
   //
   // du = Tbl dR^ug
@@ -625,6 +684,17 @@ LinearFrameTransf<nn,ndf>::pullFixedGrad(VectorND<nn*ndf>& du)
     VectorND<nn*ndf> u1 = ug;
     LinearFrameTransf<nn,ndf>::pull(u1, dR, offsets, offset_flags);
     du += u1;
+  }
+
+  {
+    // double dL = this->getLengthGrad();
+    // double doneOverL = -dL/(L*L);
+    // double length = L;
+    // L = 1/doneOverL;
+    // VectorND<nn*ndf> u2 = ug;
+    // LinearFrameTransf<nn,ndf>::pull(u2, R, offsets, offset_flags);
+    // L = length; // restore
+    // du += u2;
   }
   return;
 }
@@ -654,13 +724,13 @@ void
 LinearFrameTransf<nn,ndf>::Print(OPS_Stream &s, int flag)
 {
   if (flag == OPS_PRINT_PRINTMODEL_JSON) {
-    s << OPS_PRINT_JSON_MATE_INDENT << "{";
+    s << "\t\t{";
     s << "\"name\": " << this->getTag() << ", ";
-    s << "\"type\": \"LinearFrameTransf\"";
+    s << "\"type\": \"" << this->getClassType() << "\"";
     s << ", \"vecxz\": [" 
-      << R(0,2) << ", " 
-      << R(1,2) << ", "
-      << R(2,2) << "]";
+      << vz[0] << ", " 
+      << vz[1] << ", "
+      << vz[2] << "]";
     if (offsets != nullptr) {
       s << ", \"offsets\": [";
       for (int i=0; i<nn; i++) {

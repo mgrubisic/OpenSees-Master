@@ -1,0 +1,2365 @@
+//===----------------------------------------------------------------------===//
+//
+//                                   xara
+//                              https://xara.so
+//----------------------------------------------------------------------------//
+//
+//        OpenSees - Open System for Earthquake Engineering Simulation
+//                https://opensees.berkeley.edu/copyright.html
+//
+//===----------------------------------------------------------------------===//
+//
+//         Please cite the following resource in any derivative works:
+//                  https://doi.org/10.5281/zenodo.10456866
+//
+//===----------------------------------------------------------------------===//
+//
+// Three dimensional force-interpolated frame element. 
+//
+// The general state-determination algorithm is developed by Spacone et al (1996).
+// Extension for shear-deformable kinematics is developed by Lee and Filippou.
+//
+// Primary References
+// ==================
+//
+//  Spacone, E., V. Ciampi, and F. C. Filippou (1996). 
+//    "Mixed Formulation of Nonlinear Beam Finite Element."
+//    Computers and Structures, 58(1):71-83.
+//
+//  Scott, M. H., P. Franchin, G. L. Fenves, and F. C. Filippou (2004).
+//    "Response Sensitivity for Nonlinear Beam-Column Elements."
+//    Journal of Structural Engineering, 130(9):1281-1288.
+//  
+// [5] Perez, Claudio M. 
+//     "Nonlinear Modeling of Frame Members for Rapid Infrastructure Assessment."
+//     Ph.D., University of California, Berkeley, 2026.
+//
+//
+// See also
+// ========
+//   Scott, M. H. and G. L. Fenves (2006). 
+//     "Plastic Hinge Integration Methods for Force-Based Beam-Column Elements." 
+//     Journal of Structural Engineering, 132(2):244-252.
+//
+//===----------------------------------------------------------------------===//
+//
+//
+// Authors: fcf, es, mhs, fmk, cmp
+//
+#include <cmath>
+#include <string.h>
+#include <cfloat>
+#include <array>
+
+#include <OPS_Globals.h>
+#include <Matrix.h>
+#include <Vector.h>
+#include <MatrixND.h>
+#include <VectorND.h>
+
+#include <Node.h>
+#include <Domain.h>
+#include <domain/DomainStatus.h>
+#include <Information.h>
+#include <Parameter.h>
+#include <ForceFrame3d.h>
+#include <BeamIntegration.h>
+#include <FrameSection.h>
+#include <interpolate/cbdi.h>
+#include <Node.h>
+#include <Domain.h>
+#include <Cholesky.tpp>
+#include <Channel.h>
+#include <FEM_ObjectBroker.h>
+#include <ElementResponse.h>
+#include <CompositeResponse.h>
+#include <ElementalLoad.h>
+
+#include <BasicFrameTransf.h>
+#include <runtime/commands/modeling/transform/FrameTransformBuilder.hpp>
+#include "Force/ForceInterpolation.h"
+
+#include <classTags.h>
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::ForceFrame3d(
+                          int tag, 
+                          const std::array<int, 2>& nodes, 
+                          std::vector<FrameSection*>& sec,
+                          BeamIntegration& bi,
+                          FrameTransformBuilder& tb, 
+                          double dens, 
+                          int mass_flag, 
+                          bool use_density,
+                          int max_iter, 
+                          double tolerance
+                          )
+ :
+   BasicFrame3d(),
+   FiniteElement<2, 3, 6+nwm>(tag, ELE_TAG_ForceFrame3d, nodes, mass_flag),
+   basic_system(new BasicFrameTransf3d<NDF>(tb.template create<2,NDF>())),
+   stencil(nullptr),
+   state_flag(0),
+   Ki(nullptr),
+   density(dens), mass_flag(mass_flag), use_density(use_density),
+   mass_initialized(false), twist_mass(0), total_mass(0.0),
+   max_iter(max_iter), tol(tolerance),
+   parameterID(0)
+{
+  K_pres.zero();
+  K_save.zero();
+  q_save.zero();
+  q_pres.zero();
+  v_past.zero();
+
+  stencil = bi.getCopy();
+
+  this->setSectionPointers(sec);
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::setSectionPointers(std::vector<FrameSection*>& new_sections)
+{
+
+  points.clear();
+
+  for (FrameSection* section : new_sections) {
+    assert(section != nullptr);
+
+    GaussPoint gp{};
+    gp.point = 0;
+    gp.weight = 0;
+    gp.material = section->getFrameCopy(scheme);
+    points.push_back(gp);
+  }
+  return 0;
+}
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+double 
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getCharacteristicLength()
+{
+  if (current_section_lch > 0.0)
+    return current_section_lch;
+  return Element::getCharacteristicLength();
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::~ForceFrame3d()
+{
+  for (GaussPoint& point : points)
+    if (point.material != nullptr)
+      delete point.material;
+
+  delete basic_system;
+
+  delete stencil;
+
+  delete Ki;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::setNodes()
+{
+
+  Node** theNodes = this->getNodePtrs();
+  if (basic_system->initialize(theNodes[0], theNodes[1]) != 0) {
+    return -1;
+  }
+
+  double L = basic_system->getInitialLength();
+  this->BasicFrame3d::setLength(L);
+
+  if (L == 0.0)
+    return -1;
+
+  int numSections = points.size();
+  double *xi = new double[numSections];
+  double *wt = new double[numSections];
+  stencil->getSectionLocations(numSections, L, xi);
+  stencil->getSectionWeights(numSections, L, wt);
+  for (int i=0; i<numSections; i++) {
+    points[i].point  = xi[i];
+    points[i].weight = wt[i];
+  }
+  delete[] xi;
+  delete[] wt;
+
+
+  if (state_flag == 0)
+    this->initializeSectionHistoryVariables();
+
+  // this->revertToStart();
+  // this->update();
+  return 0;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getIntegral(Field field, State state, double& total)
+{
+
+  if (this->setState(State::Init) != 0)
+    return -1;
+
+  total = 0.0;
+  switch (field) {
+
+    // Integrate density to compute total mass
+    case Field::Density: {
+      // use element density if supplied
+      if (use_density) {
+        total = density * basic_system->getInitialLength();
+        return 0;
+      }
+      for (GaussPoint& sample : points) {
+        double value = 0.0;
+        if (use_density)
+          total += sample.weight*density;
+
+        // try using section's internal density
+        else if (sample.material->getIntegral(Field::Density, state, value) == 0)
+          total += sample.weight*value;
+
+        else
+          return -1;
+      }
+      return 0;
+    }
+
+    case Field::PolarInertia: {
+      for (GaussPoint& sample : points) {
+        double A;
+        if (sample.material->getIntegral(Field::UnitYY, state, A) != 0)
+          continue;
+
+        // Get \int \rho y^2
+        double Iz;
+        if (sample.material->getIntegral(Field::DensityYY, state, Iz) != 0) {
+          // Section does not support integrating density; try
+          // integrating product of inertia and multiplying by rho
+          if (use_density && sample.material->getIntegral(Field::UnitYY, state, Iz) == 0)
+            Iz *= density/A;
+          else
+            continue;
+        }
+        // Get \int \rho z^2
+        double Iy;
+        if (sample.material->getIntegral(Field::DensityZZ, state, Iy) != 0) {
+          if (use_density && sample.material->getIntegral(Field::UnitZZ, state, Iy) == 0)
+            Iy *= density/A;
+          else
+            continue;
+        }
+        total += sample.weight*(Iy + Iz);
+      }
+      return 0;
+    }
+
+    default:
+      return -1;
+  }
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::commitState()
+{
+  int status = 0;
+
+  // Call element commitState to do any base class stuff
+  if ((status = this->Element::commitState()) != 0)
+    opserr << "ForceFrame3d::commitState - failed in base class";
+
+  for (GaussPoint& point : points) {
+    point.es_save = point.es;
+    if (point.material->commitState() != 0)
+      return -1;
+  }
+
+
+  // commit the transformation between coord. systems
+  if ((status = basic_system->commitState()) != 0)
+    return status;
+
+  // commit the element variables state
+  K_save = K_pres;
+  q_save = q_pres;
+
+  // state_flag = 0; fmk - commented out, see what happens to Example3.1.tcl if uncommented
+  //                     - i have not a clue why, ask remo if he ever gets in contact with us again!
+
+  return status;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::revertToLastCommit()
+{
+  for (GaussPoint& point : points) {
+    FrameSection& section = *point.material;
+
+    point.es = point.es_save;
+    if (section.revertToLastCommit() != 0)
+      return -1;
+
+    section.setTrialState<nsr,scheme>(point.es);
+    point.sr = section.getResultant<nsr,scheme>();
+    point.Fs = section.template getFlexibility<nsr,scheme>();
+
+  }
+
+  if (basic_system->revertToLastCommit() != 0)
+    return -2;
+
+  q_pres = q_save;
+  K_pres = K_save;
+
+  state_flag = 0;
+
+  return 0;
+}
+
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::revertToStart()
+{
+  // Revert the transformation to start
+  if (basic_system->revertToStart() != 0)
+    return -2;
+
+  // Revert the sections state to start
+  for (GaussPoint& point : points) {
+    point.Fs.zero();
+    point.es.zero();
+    point.sr.zero();
+    if (point.material->revertToStart() != 0)
+      return -1;
+  }
+
+  // Revert the element state to start
+  q_save.zero();
+  v_past.zero();
+  K_save.zero();
+
+  q_pres.zero();
+  K_pres.zero();
+
+  state_flag = 0;
+  // this->update();
+  return 0;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+const Matrix &
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getMass()
+{
+
+  if (!mass_initialized) {
+    total_mass = 0.0;
+    if (this->getIntegral(Field::Density, State::Init, total_mass) != 0)
+      total_mass = 0.0;
+
+    // Twisting inertia
+    twist_mass = 0.0;
+    if (this->getIntegral(Field::PolarInertia, State::Init, twist_mass) != 0)
+      twist_mass = 0.0;
+
+    mass_initialized = true;
+  }
+
+  if (total_mass == 0.0) {
+    ALWAYS_STATIC MatrixND<2*NDF,2*NDF> M{};
+    ALWAYS_STATIC Matrix Wrapper{M};
+    return Wrapper;
+  }
+
+  else if (mass_flag == 0)  {
+    ALWAYS_STATIC MatrixND<2*NDF,2*NDF> M{};
+    ALWAYS_STATIC Matrix Wrapper{M};
+    // lumped mass matrix
+    double m = 0.5*total_mass;
+    M.zero();
+    M(0,0) = m;
+    M(1,1) = m;
+    M(2,2) = m;
+    M(6,6) = m;
+    M(7,7) = m;
+    M(8,8) = m;
+    return Wrapper;
+  }
+
+  else {
+    // consistent (cubic, prismatic) mass matrix
+
+    double L  = basic_system->getInitialLength();
+    double m  = total_mass/420.0;
+    double mx = twist_mass;
+    ALWAYS_STATIC MatrixND<2*NDF,2*NDF> ml{};
+    ALWAYS_STATIC Matrix mg{ml};
+
+    ml(0,0) = ml(6,6) = m*140.0;
+    ml(0,6) = ml(6,0) = m*70.0;
+
+    ml(3,3) = ml(9,9) = mx/3.0; // Twisting
+    ml(3,9) = ml(9,3) = mx/6.0;
+
+    ml( 2, 2) = ml( 8, 8) =  m*156.0;
+    ml( 2, 8) = ml( 8, 2) =  m*54.0;
+    ml( 4, 4) = ml(10,10) =  m*4.0*L*L;
+    ml( 4,10) = ml(10, 4) = -m*3.0*L*L;
+    ml( 2, 4) = ml( 4, 2) = -m*22.0*L;
+    ml( 8,10) = ml(10, 8) = -ml( 2, 4);
+    ml( 2,10) = ml(10, 2) =  m*13.0*L;
+    ml( 4, 8) = ml( 8, 4) = -ml( 2,10);
+
+    ml( 1, 1) = ml( 7, 7) =  m*156.0;
+    ml( 1, 7) = ml( 7, 1) =  m*54.0;
+    ml( 5, 5) = ml(11,11) =  m*4.0*L*L;
+    ml( 5,11) = ml(11, 5) = -m*3.0*L*L;
+    ml( 1, 5) = ml( 5, 1) =  m*22.0*L;
+    ml( 7,11) = ml(11, 7) = -ml(1,5);
+    ml( 1,11) = ml(11, 1) = -m*13.0*L;
+    ml( 5, 7) = ml( 7, 5) = -ml(1,11);
+
+    // transform local mass matrix to global system
+    // ml = basic_system->t.pushConstant(ml);
+    return basic_system->getGlobalMatrixFromLocal(mg);
+  }
+}
+
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+const Matrix &
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getInitialStiff()
+{
+  // check for quick return
+  if (Ki != nullptr)
+    return *Ki;
+
+  MatrixND<NBV,NBV> F_init;
+  this->getInitialFlexibility(F_init);
+
+  // calculate element stiffness matrix
+  ALWAYS_STATIC MatrixND<NBV, NBV> K_init;
+  if (Cholesky<NBV>(F_init).invert(K_init) < 0) {
+    opserr << "ForceFrame3d: Failed to invert flexibility\n";
+  }
+
+  Matrix wrapper(K_init.data(), NBV, NBV);
+  Ki = new Matrix(basic_system->getInitialGlobalStiffMatrix(wrapper));
+
+  return *Ki;
+}
+
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+void
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::initializeSectionHistoryVariables()
+{
+  const int nip = points.size();
+  for (int i = 0; i < nip; i++) {
+    points[i].Fs.zero();
+    points[i].es.zero();
+    points[i].sr.zero();
+    points[i].es_save.zero();
+  }
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::update()
+{
+  return this->update01();
+  return 0;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::update01()
+{
+  constexpr static double TOL_SUBDIV = DBL_EPSILON*10;
+  const bool has_loads = (frame_loads.size() != 0) || (eleLoads.size() != 0);
+
+
+  // If we have completed a recvSelf() do a revertToLastCommit()
+  // to get sr, etc. set
+  if (state_flag == 2)
+    this->revertToLastCommit();
+
+  //
+  // Localize deformations
+  //
+  basic_system->update();
+
+  double L   = basic_system->getInitialLength();
+  const double jsx = 1.0 / L;
+
+  VectorND<NBV> dv_total{};
+  {
+    const Vector& dvb = basic_system->getBasicIncrDeltaDisp();
+    for (int i=0; i<6; i++) {
+      dv_total[i] = dvb[i];
+    }
+  }
+
+
+  // Basic DOFs
+  VectorND<NBV> v0{};
+  {
+    const Vector& v = basic_system->getBasicTrialDisp();
+    for (int i=0; i<6; i++)
+      v0[i] = v[i] - dv_total[i];
+  }
+
+  {
+    // Warping DOFs
+    Node** nodes = this->getNodePtrs();
+    for (int i=0; i<nwm; i++) {
+      for (int j=0; j<2; j++) {
+        const Vector& uj  = nodes[j]->getTrialDisp();
+        const Vector& duj = nodes[j]->getIncrDeltaDisp();
+        dv_total[NNW+i*nwm+j] = duj[6+i];
+        v0[NNW+i*nwm+j] = uj[6+i] - duj[6+i];
+        // dv_total[NNW+2*nwm+j] = duj[6+i];
+        // Dv[NNW+2*nwm+j] = uj[6+i] - duj[6+i];
+      }
+    }
+  }
+
+  //
+  //
+  //
+  if ((state_flag != 0) && 
+      (dv_total.norm() <= DBL_EPSILON) &&
+      !has_loads)
+    return 0;
+
+
+  // VectorND<NBV> dv = dv_total;
+  VectorND<NBV> dv_trial = dv_total;
+  const VectorND<NBV> Dv = dv_total;
+
+  static constexpr int max_subdivision= 10;
+  static constexpr double factor = 10.0;
+  double dW;             // section strain energy (work) norm
+  double dW0  = 0.0;
+
+
+  static VectorND<nsr>     es_trial[NIP]{}; //  strain
+  static VectorND<nsr>     sr_trial[NIP]{}; //  stress resultant
+  static MatrixND<nsr,nsr> Fs_trial[NIP]{}; //  flexibility
+
+  //
+  //   Iterate to find compatible forces and deformations
+  //
+  //   First try first a Newton iteration, if that fails we try an initial
+  //   flexibility iteration on first iteration and then regular Newton, if
+  //   that fails we use the initial flexiblity for all iterations.
+  //   If they both fail we subdivide dV & try to get compatible forces
+  //   and deformations. If they work, and we have subdivided we apply
+  //   the remaining dV.
+  //
+  enum class Strategy {
+    Newton, InitialIterations, InitialThenNewton
+  };
+  static constexpr std::array<Strategy,3> solve_strategy {
+    Strategy::Newton, Strategy::InitialThenNewton, Strategy::InitialIterations, 
+  };
+
+  int subdivision = 0;
+  bool converged = false;
+
+  static ForceInterpolation<nsr,nwm,NBV,NDF,scheme> interp{};
+
+  // const int nip = points.size();
+  static constexpr int nip = NIP;
+  assert(points.size() == nip);
+
+  while ((converged == false) && (subdivision < max_subdivision)) {
+
+    for (Strategy strategy : solve_strategy ) {
+      if (verbose && (strategy != Strategy::Newton))  {
+        opserr << "  Element " << this->getTag() 
+              << ": Attempting strategy ";
+        switch (strategy) {
+          case Strategy::Newton:
+            opserr << "Newton";
+            break;
+          case Strategy::InitialIterations:
+            opserr << "Initial Tangent Iterations";
+            break;
+          case Strategy::InitialThenNewton:
+            opserr << "Initial Tangent then Newton";
+            break;
+        }
+        opserr << "\n";
+      }
+
+      // Allow extra iterations for initial tangent strategy
+      const int s_max_iter = (strategy==Strategy::InitialIterations) ? 10*max_iter : max_iter;
+
+
+      for (int i = 0; i < nip; i++) {
+        es_trial[i]  = points[i].es;
+        Fs_trial[i]  = points[i].Fs;
+        sr_trial[i]  = points[i].sr;
+      }
+
+      if (state_flag == 2)
+        continue;
+
+      VectorND<NBV> q_trial = q_pres;
+
+      q_trial += K_pres*dv_trial;
+
+      for (int j = 0; j < s_max_iter; j++) {
+
+        VectorND<NBV> vr{};       // element residual deformations
+        MatrixND<NBV, NBV> F{};   // element flexibility matrix
+        double DWi = 0.0;
+
+        //
+        // Gauss Loop
+        //
+        for (int i = 0; i < nip; i++) {
+          double xL = points[i].point;
+          double wtL = points[i].weight * L;
+
+          current_section_lch = wtL;
+
+          // Retrieve section flexibility, deformations, and forces from last iteration
+          const MatrixND<nsr,nsr>& Fs = Fs_trial[i];
+          const VectorND<nsr>&     s0 = sr_trial[i];
+#ifdef OLD_INTERP
+          const MatrixND<nsr,NBV>& b = interp.b(xL, L);
+#endif
+          FrameSection& section = *points[i].material;
+
+          //
+          // a. Calculate section force by interpolation of q_trial
+          //
+          //    si = b*q + bp*w;
+
+          // Interpolation of q_trial
+          //    b*q_trial
+          //
+          VectorND<nsr> si{};
+          interp.interpolate(q_trial, xL, jsx, si);
+          //
+          // Add the particular solution
+          //
+          if (has_loads) 
+            this->addLoadAtSection(si, points[i].point * L);
+
+
+          //
+          // b. Compute section deformations es_trial
+          //
+          //    es += Fs * ( si - sr(e) );
+          //
+          if (state_flag != 0) {
+
+            // Form stress increment ds from last iteration
+            // ds = si - si_past;
+            const VectorND<nsr> ds = si - s0;
+
+            // Add strain correction
+            //    es += Fs * ds;
+            if (strategy == Strategy::Newton)  {
+              //  regular Newton
+              es_trial[i].addMatrixVector(Fs, ds, 1.0);
+              // break;
+            }
+            else if (strategy == Strategy::InitialThenNewton) {
+              //  Newton with initial tangent if first iteration
+              //  otherwise regular Newton
+              if (j == 0) {
+                MatrixND<nsr,nsr> Fs0 = section.template getFlexibility<nsr,scheme>(State::Init);
+                es_trial[i].addMatrixVector(Fs0, ds, 1.0);
+              } else
+                es_trial[i].addMatrixVector(Fs, ds, 1.0);
+              // break;
+            }
+            else if (strategy == Strategy::InitialIterations) {
+              //  Newton with initial tangent
+              MatrixND<nsr,nsr> Fs0 = section.template getFlexibility<nsr,scheme>(State::Init);
+              es_trial[i].addMatrixVector(Fs0, ds, 1.0);
+              // break;
+            }
+          }
+
+
+          //
+          // c. Set trial section state and get response
+          //
+          if (section.setTrialState<nsr,scheme>(es_trial[i]) < 0) {
+            opserr << "  Element " << this->getTag() << ", section " << i << ": failed in setTrial\n";
+            return -1;
+          }
+
+          sr_trial[i] = section.getResultant<nsr, scheme>();
+          Fs_trial[i] = section.template getFlexibility<nsr, scheme>();
+
+          //
+          // d. Integrate element flexibility matrix
+          //
+          //    F += (B' * Fs * B) * wi * L;
+          //
+#ifdef OLD_INTERP
+          F.addMatrixTripleProduct(1.0, b, Fs, b, wtL);
+#else
+          interp.integrate(Fs, xL, wtL, jsx, F);
+#endif
+          //
+          // e. Integrate residual deformations
+          //
+          //    vr += (B' * (es + des)) * wi * L;
+          //
+          {
+            // calculate section residual deformations
+            // des = Fs * ds,  with  ds = si - sr[i];
+            const VectorND<nsr> ds = si - s0;
+            const VectorND<nsr> des = Fs*ds;
+
+            // DWi += ds.dot(des)*wtL;
+            // des += es_trial[i];
+            // B' * des
+#ifdef OLD_INTERP
+            vr.addMatrixTransposeVector(1.0, b, des+es_trial[i], wtL);
+#else 
+            interp.integrate(des+es_trial[i], xL, wtL, jsx, vr);
+            // interp.integrate(des, xL, wtL, jsx, vr);
+#endif
+            DWi += ds.dot(des)*wtL;
+          }
+
+        } // Gauss loop
+
+
+        // dv = Dv + dv_trial  - vr
+        VectorND<NBV> dv  = v0;
+        dv += dv_trial;
+        dv -= vr;
+
+        //
+        // Finalize trial element state
+        //
+        //    K_trial  = inv(F)
+        //    q_trial += K * (Dv + dv_trial - vr)
+        //
+        const Cholesky<NBV, true> cholF(F);
+
+        VectorND<NBV> dqe{};
+        if (cholF.solve(&dv[0], &dqe[0]) < 0)  {
+          // opserr << "ForceFrame3d: Failed to solve for dqe with Cholesky\n";
+          if (F.rsolve(dv, dqe) < 0)
+            return int(DomainStatus::ElementSingular);
+        }
+
+        dW = dqe.dot(dv) + DWi;
+        if (dW0 == 0.0)
+          dW0 = dW;
+
+        q_trial += dqe;
+
+        //
+        // Check for convergence of this interval
+        //
+        if (std::fabs(dW) < tol) {
+
+          // Set the target displacement
+          dv_total -= dv_trial;
+          v0       += dv_trial;
+
+          if (verbose && subdivision > 0)
+            opserr << "    Subdivision " << subdivision 
+                   << " converged with dW = " << dW 
+                   << ", tol = " << tol << "\n";
+
+          // Check if we have got to where we wanted
+          if (dv_total.dot(dv_total) <= TOL_SUBDIV*TOL_SUBDIV) {
+            converged = true;
+          } 
+          else {
+            // We've converged but we have more to do;
+            // reset variables for start of next subdivision
+
+            // keep the working step size as long as we dont surpass dv_total
+            if (dv_trial.dot(dv_trial) > dv_total.dot(dv_total))
+              dv_trial = dv_total;
+            // NOTE setting subdivide to 1 again maybe too much
+            // subdivision = 0;
+          }
+
+          // set K_pres, es and q_pres values
+          // K_pres = K_trial;
+
+          if (cholF.invert(K_pres) < 0)  {
+            if (F.invert(K_pres) < 0)
+              return -1;
+          }
+          q_pres = q_trial;
+
+          for (int k = 0; k < nip; k++) {
+            points[k].es  = es_trial[k];
+            points[k].Fs  = Fs_trial[k];
+            points[k].sr  = sr_trial[k];
+          }
+
+          // break out of j & l loops
+          goto iterations_completed;
+        }
+        else { //  if (fabs(dW) < tol) {
+
+          // if we have failed to converge for all of our Newton schemes
+          // - reduce step size by the factor specified
+          if (j == (s_max_iter - 1) && (strategy == solve_strategy.back())) {
+            dv_trial /= factor;
+            subdivision++;
+            if (verbose)
+              opserr << "  Element " << this->getTag() 
+                    << ": Attempting substep " << subdivision 
+                    << " with "
+                    << " dW = " << dW 
+                    << ", tol = " << tol << "\n";
+          }
+        }
+      } // for (iteration)
+    }   // for (strategy)
+
+iterations_completed:
+        ;
+
+  } // while (converged == false)
+
+
+  if (converged == false)  {
+    opserr << "  Element " 
+           << this->getTag() 
+            << ": failed to converge with  "
+           <<  " dW = " << dW 
+           << ", tol = " << tol
+           << ", % dv = " << 100.0*dv_trial.norm()/Dv.norm()
+           << "\n";
+    return int(DomainStatus::ElementFailedToConverge);
+  }
+  else {
+    if (subdivision > 0)  {
+      opserr << "ForceFrame3d::update - element " 
+             << this->getTag() 
+             << " required " << subdivision 
+             << " subdivisions to converge\n";
+    }
+
+    // ForceInterpolation<nsr,nwm,NBV,NDF,scheme> interp{};
+    for (int k=0; k<nip; k++) {
+      const MatrixND<nsr,NBV>& B = interp.b(points[k].point, L);
+      VectorND<nsr> si = B * q_pres;
+      // Add the particular solution
+      if (has_loads) 
+        this->addLoadAtSection(si, points[k].point * L);
+
+      MatrixND<nsr,nsr>& Fs = points[k].Fs;
+      points[k].es  = points[k].es + Fs*(si - sr_trial[k]);
+      points[k].sr  = si;
+    }
+  }
+
+  state_flag = 1;
+
+  return 0;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+const Vector &
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getResistingForce()
+{
+
+  const double L = basic_system->getInitialLength();
+
+  static VectorND<NDF*2> pl{};
+
+  ForceInterpolation<nsr,nwm,NBV,NDF,scheme> interp{};
+  const MatrixND<2*NDF,NBV> Tb = interp.reshape_matrix();
+  pl = Tb * q_pres;
+
+  // 2. Element loads
+  VectorND<NDF*2> pf{};
+  // 2.1 Legacy load classes
+  double p0[5]{};
+  if (eleLoads.size() > 0)
+    this->computeReactions(p0);
+  pf[0*NDF + 0] = p0[0]; // N
+  pf[0*NDF + 1] = p0[1]; // Vy
+  pf[0*NDF + 2] = p0[3]; // Vz
+  pf[1*NDF + 1] = p0[2]; // Vy
+  pf[1*NDF + 2] = p0[4]; // Vz
+  
+  // 2.2 Frame load classes
+  for (auto load : frame_loads) {
+    load->template addParticularBoundary<NDF>(pf, L, 
+        basic_system->t.getInitialRotation(),
+        basic_system->t.getRotation());
+  }
+
+
+  // 3. Push to global system
+  thread_local Vector wrapper(&pl[0], NEN*NDF);
+  basic_system->t.push(pl, Transform::Total);//&~(Transform::Logarithm));
+  if (pf.norm() > 0)  {
+    basic_system->t.push(pf, Transform::Total&~(Transform::Adjoint|Transform::Logarithm));
+    pl += pf;
+  }
+  return wrapper;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+const Matrix &
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getTangentStiff()
+{
+  const MatrixND<NBV,NBV>& kb = K_pres;
+
+  VectorND<NDF*2> pl{};
+
+  static MatrixND<2*NDF,2*NDF> kl{};
+  static Matrix Wrapper(kl.data(), 2*NDF, 2*NDF);
+
+  kl.zero();
+  ForceInterpolation<nsr,nwm,NBV,NDF,scheme> interp{};
+  interp.expand(kb, kl);
+  interp.expand(q_pres, pl);
+  // const static MatrixND<2*NDF,NBV> Tb = interp.reshape_matrix();
+  // kl = Tb*kb * Tb.transpose();
+  // pl = Tb * q_pres;
+
+  basic_system->t.push(kl, pl, Transform::Total);//&~Transform::Logarithm);
+  this->addLoadTangent(kl, 1.0);
+  return Wrapper;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+void
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::addLoadTangent(MatrixND<2*NDF,2*NDF>& K, double c)
+{
+  if (frame_loads.size() == 0)
+    return;
+
+  const double L = basic_system->getInitialLength();
+  ForceInterpolation<nsr,nwm,NBV,NDF,scheme> interp{};
+  const static MatrixND<2*NDF,NBV> Tb = interp.reshape_matrix();
+  const int nip = points.size();
+
+  const MatrixND<3,2*NDF>& G = basic_system->t.getRotationTangent();
+  const Matrix3D R  = basic_system->t.getRotation();
+  const Matrix3D R0 = basic_system->t.getInitialRotation();
+
+  for (auto load : frame_loads) {
+    //
+    // (b) Compatibility coupling:  dq = -K_b * (\int b' Fs dSp dx) * G du_l
+    //
+    {
+      MatrixND<NBV,3> kf{};
+      for (int i = 0; i < nip; i++) {
+        const double xL  = points[i].point;
+        const double wtL = points[i].weight * L;
+        const MatrixND<nsr,nsr>& Fs = points[i].Fs;
+        const MatrixND<nsr,NBV>& b  = interp.b(xL, L);
+
+        MatrixND<nsr,3> dSp{};
+        load->template addParticularGradient<nsr,scheme>(dSp, xL*L, L, R0, R);
+        kf.addMatrixTransposeProduct(1.0, b, Fs*dSp, wtL);
+      }
+      MatrixND<2*NDF,2*NDF> Kf = Tb*K_pres*kf*G;
+      VectorND<2*NDF> zero{};
+      // A' Kf, then rotate;
+      basic_system->t.push(Kf, zero, Transform::Bubnov);
+      K -= Kf;
+    }
+
+    //
+    // (c)+(d) Boundary reactions; rotation only, no projection
+    //
+    {
+      MatrixND<2*NDF,3> dpf{};
+      load->template addBoundaryGradient<NDF>(dpf, L, R0, R);  // (d)  B_f Omega
+      // load->template addBoundarySpin<NDF>(dpf, L, R0, R);      // (c) -blkhat(p_f)
+      MatrixND<2*NDF,2*NDF> Kf = dpf*G;
+      FrameTransform<2,NDF>::pushRotation(Kf, R); // diag(R) Kf diag(R)'
+      K += Kf;
+    }
+  }
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+void
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::addLoadAtSection(VectorND<nsr>& sp, double x)
+{
+  double L = basic_system->getInitialLength();
+  for (auto load : frame_loads) {
+    load->template addParticularSolution<nsr, scheme>(sp, x, L, 
+        basic_system->t.getInitialRotation(), 
+        basic_system->t.getRotation());
+  }
+
+  for (auto[load, loadFactor] : eleLoads) {
+
+    int type;
+    const Vector& data = load->getData(type, loadFactor);
+
+    if (type == LOAD_TAG_Beam3dUniformLoad) {
+      double wa = data(2) * loadFactor; // Axial
+      double wy = data(0) * loadFactor; // Transverse
+      double wz = data(1) * loadFactor; // Transverse
+
+      for (int ii = 0; ii < nsr; ii++) {
+        switch (scheme[ii]) {
+        case FrameStress::N:  sp[ii] += wa * (L - x); break;
+        case FrameStress::Vy: sp[ii] += wy * (x - 0.5 * L); break;
+        case FrameStress::Vz: sp[ii] += wz * (0.5 * L - x); break;
+        case FrameStress::Mz: sp[ii] += wy * 0.5 * x * (x - L); break;
+        case FrameStress::My: sp[ii] += wz * 0.5 * x * (L - x); break;
+        default: break;
+        }
+      }
+    }
+  
+    else if (type == LOAD_TAG_Beam3dPointLoad) {
+      double Py     = data(0) * loadFactor;
+      double Pz     = data(1) * loadFactor;
+      double N      = data(2) * loadFactor;
+      double aOverL = data(3);
+
+      if (aOverL < 0.0 || aOverL > 1.0)
+        continue;
+
+      double a = aOverL * L;
+
+      double Vy1 = Py * (1.0 - aOverL);
+      double Vy2 = Py * aOverL;
+
+      double Vz1 = Pz * (1.0 - aOverL);
+      double Vz2 = Pz * aOverL;
+
+      for (int ii = 0; ii < nsr; ii++) {
+
+        if (x <= a) {
+          switch (scheme[ii]) {
+          case FrameStress::N:  sp[ii] +=       N; break;
+          case FrameStress::Vy: sp[ii] -=     Vy1; break;
+          case FrameStress::Vz: sp[ii] -=     Vz1; break;
+          case FrameStress::My: sp[ii] += x * Vz1; break;
+          case FrameStress::Mz: sp[ii] -= x * Vy1; break;
+          default:                  break;
+          }
+        } else {
+          switch (scheme[ii]) {
+          case FrameStress::Mz: sp[ii] -= (L - x) * Vy2; break;
+          case FrameStress::Vy: sp[ii] += Vy2; break;
+          case FrameStress::My: sp[ii] += (L - x) * Vz2; break;
+          case FrameStress::Vz: sp[ii] += Vz2; break;
+          default:                  break;
+          }
+        }
+      }
+    } 
+  
+    else if (type == LOAD_TAG_Beam3dPartialUniformLoad) {
+      double wy  = data(0) * loadFactor;  // Transverse Y at start
+      double wz  = data(1) * loadFactor;  // Transverse Z at start
+      double wa  = data(2) * loadFactor;  // Axial at start
+      double a   = data(3)*L;
+      double b   = data(4)*L;
+      double wyb = data(5) * loadFactor;  // Transverse Y at end
+      double wzb = data(6) * loadFactor;  // Transverse Z at end
+      double wab = data(7) * loadFactor;  // Axial at end
+      double Fa = wa * (b - a) + 0.5 * (wab - wa) * (b - a); // resultant axial load
+      double Fy = wy * (b - a); // resultant transverse load
+      double Fz = wz * (b - a); // resultant transverse load
+      double c = a + 0.5 * (b - a);
+      double VyI = Fy * (1 - c / L);
+      double VyJ = Fy * c / L;
+      double VzI = Fz * (1 - c / L);
+      double VzJ = Fz * c / L;
+      Fy = 0.5 * (wyb - wy) * (b - a); // resultant transverse load
+      Fz = 0.5 * (wzb - wz) * (b - a); // resultant transverse load
+      c = a + 2.0 / 3.0 * (b - a);
+      VyI += Fy * (1 - c / L);
+      VyJ += Fy * c / L;
+      VzI += Fz * (1 - c / L);
+      VzJ += Fz * c / L;
+     
+      for (int ii = 0; ii < nsr; ii++) {
+        if (x <= a) {
+          switch(scheme[ii]) {
+          case FrameStress::N:
+            sp(ii) += Fa;
+            break;
+          case FrameStress::Mz:
+            sp(ii) -= VyI*x;
+            break;
+          case FrameStress::My:
+            sp(ii) += VzI*x;
+            break;
+          case FrameStress::Vy:
+            sp(ii) -= VyI;
+            break;
+          case FrameStress::Vz:
+            sp(ii) += VzI;
+            break;            
+          default:
+            break;
+          }
+        }
+        else if (x >= b) {
+          switch(scheme[ii]) {
+          case FrameStress::Mz:
+            sp(ii) += VyJ*(x-L);
+            break;
+          case FrameStress::My:
+            sp(ii) -= VzJ*(x-L);
+            break;            
+          case FrameStress::Vy:
+            sp(ii) += VyJ;
+            break;
+          case FrameStress::Vz:
+            sp(ii) -= VzJ;            
+            break;
+          default:
+            break;
+          }
+        }
+        else {
+          double wyy = wy + (wyb - wy) / (b - a) * (x - a);
+          double wzz = wz + (wzb - wz) / (b - a) * (x - a);
+          switch(scheme[ii]) {
+          case FrameStress::N:
+            sp(ii) += Fa - wa * (x - a) - 0.5 * (wab - wa) / (b - a) * (x - a) * (x - a);
+            break;
+          case FrameStress::Mz:
+            sp(ii) += -VyI * x + 0.5 * wy * (x - a) * (x - a) + 0.5 * (wyy - wy) * (x - a) * (x - a) / 3.0;
+            break;
+          case FrameStress::My:
+            sp(ii) += VzI * x - 0.5 * wz * (x - a) * (x - a) - 0.5 * (wzz - wz) * (x - a) * (x - a) / 3.0;
+            break;            
+          case FrameStress::Vy:
+            sp(ii) += -VyI + wy * (x - a) + 0.5 * (wyy - wy) * (x - a);
+            break;
+          case FrameStress::Vz:           
+            sp(ii) -= -VzI + wz * (x - a) - 0.5 * (wzz - wz) * (x - a);
+            break;
+          default:
+            break;
+          }
+        }
+      }
+    }
+    else {
+      opserr << "ForceFrame3d::addLoad -- load type unknown for element with tag: "
+             << this->getTag() << "\n";
+    }
+  }
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+void
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getStressGrad(VectorND<nsr>& dspdh, int isec, int gradNumber)
+{
+
+  double L    = basic_system->getInitialLength();
+  double dLdh = basic_system->getLengthGrad();
+
+  int numSections = points.size();
+
+  double dxidh[NIP];
+  stencil->getLocationsDeriv(numSections, L, dLdh, dxidh);
+
+  double x    = points[isec].point * L;
+  double dxdh = points[isec].point * dLdh + dxidh[isec] * L;
+
+  for (auto[load, loadFactor] : eleLoads) {
+    int type;
+    const  Vector& data = load->getData(type, loadFactor);
+
+    if (type == LOAD_TAG_Beam3dUniformLoad) {
+      double wy = data(0) * 1.0; // Transverse
+      double wz = data(1) * 1.0; // Transverse
+      double wa = data(2) * 1.0; // Axial
+
+      const Vector& sens = load->getSensitivityData(gradNumber);
+      double dwydh       = sens(0);
+      double dwzdh       = sens(1);
+      double dwadh       = sens(2);
+
+      for (int ii = 0; ii < nsr; ii++) {
+        switch (scheme[ii]) {
+        case FrameStress::N:
+          //sp(ii) += wa*(L-x);
+          dspdh(ii) += dwadh * (L - x) + wa * (dLdh - dxdh);
+          break;
+        case FrameStress::Vy:
+          //sp(ii) += wy*(x-0.5*L);
+          dspdh(ii) += dwydh * (x - 0.5 * L) + wy * (dxdh - 0.5 * dLdh);
+          break;
+        case FrameStress::Vz:
+          //sp(ii) += wz*(x-0.5*L);
+          dspdh(ii) += dwzdh * (0.5 * L - x) + wz * (0.5 * dLdh - dxdh);
+          break;
+        case FrameStress::Mz:
+          //sp(ii) += wy*0.5*x*(x-L);
+          //dspdh(ii) += 0.5*(dwydh*x*(x-L) + wy*dxdh*(x-L) + wy*x*(dxdh-dLdh));
+          dspdh(ii) += 0.5 * (dwydh * x * (x - L) + wy * (dxdh * (2 * x - L) - x * dLdh));
+          break;
+        case FrameStress::My:
+          //sp(ii) += wz*0.5*x*(L-x);
+          //dspdh(ii) += 0.5*(dwzdh*x*(L-x) + wz*dxdh*(L-x) + wz*x*(dLdh-dxdh));
+          dspdh(ii) += 0.5 * (dwzdh * x * (L - x) + wz * (dxdh * (L - 2 * x) + x * dLdh));
+          break;
+        default: break;
+        }
+      }
+    } else if (type == LOAD_TAG_Beam3dPointLoad) {
+      double Py     = data(0) * 1.0;
+      double Pz     = data(1) * 1.0;
+      double aOverL = data(3);
+
+      if (aOverL < 0.0 || aOverL > 1.0)
+        continue;
+
+      const Vector& sens = load->getSensitivityData(gradNumber);
+      double dPydh       = sens[0];
+      double dPzdh       = sens[1];
+      double dNdh        = sens[2];
+      double daLdh       = sens[3];
+
+      double a = aOverL * L;
+
+      double Vy1    = Py * (1.0 - aOverL);
+      double Vy2    = Py * aOverL;
+      double dVy1dh = Py * (0.0 - daLdh) + dPydh * (1.0 - aOverL);
+      double dVy2dh = Py * daLdh + dPydh * aOverL;
+
+      double Vz1    = Pz * (1.0 - aOverL);
+      double Vz2    = Pz * aOverL;
+      double dVz1dh = Pz * (0.0 - daLdh) + dPzdh * (1.0 - aOverL);
+      double dVz2dh = Pz * daLdh + dPzdh * aOverL;
+
+      for (int ii = 0; ii < nsr; ii++) {
+
+        if (x <= a) {
+          switch (scheme[ii]) {
+          case FrameStress::N:
+            //sp(ii) += N;
+            dspdh(ii) += dNdh;
+            break;
+          case FrameStress::Mz:
+            //sp(ii) -= x*Vy1;
+            dspdh(ii) -= (dxdh * Vy1 + x * dVy1dh);
+            break;
+          case FrameStress::Vy:
+            //sp(ii) -= Vy1;
+            dspdh(ii) -= dVy1dh;
+            break;
+          case FrameStress::My:
+            //sp(ii) += x*Vz1;
+            dspdh(ii) += (dxdh * Vz1 + x * dVz1dh);
+            break;
+          case FrameStress::Vz:
+            //sp(ii) -= Vz1;
+            dspdh(ii) -= dVz1dh;
+            break;
+          default: break;
+          }
+        } else {
+          switch (scheme[ii]) {
+          case FrameStress::Vy:
+            dspdh(ii) += dVy2dh;
+            break;
+          case FrameStress::Vz:
+            dspdh(ii) += dVz2dh;
+            break;
+          case FrameStress::My:
+            dspdh(ii) += (dLdh - dxdh) * Vz2 + (L - x) * dVz2dh;
+            break;
+          case FrameStress::Mz:
+            dspdh(ii) -= (dLdh - dxdh) * Vy2 + (L - x) * dVy2dh;
+            break;
+          default: break;
+          }
+        }
+      }
+    } else {
+      opserr << "ForceFrame3d::getStressGrad -- load type unknown for element "
+                "with tag: "
+             << this->getTag() 
+             << "\n";
+    }
+  }
+}
+
+
+
+
+// addBFsB(F, s, i)
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getInitialFlexibility(MatrixND<NBV,NBV>& fe)
+{
+  fe.zero();
+
+  double L   = basic_system->getInitialLength();
+
+  const int numSections = points.size();
+  ForceInterpolation<nsr,nwm,NBV,NDF,scheme> interp{};
+  for (int i = 0; i < numSections; i++) {
+
+    double xL  = points[i].point;
+    double wtL = points[i].weight * L;
+
+    const MatrixND<nsr,nsr> fSec = points[i].material->template getFlexibility<nsr, scheme>(State::Init);
+
+    const MatrixND<nsr,NBV>& b = interp.b(xL, L);
+    fe += b.transpose() * fSec * b * wtL;
+  }
+  return 0;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getInitialDeformations(Vector& v0)
+{
+  v0.Zero();
+  if (eleLoads.size() < 1 || (this->setState(State::Init) != 0))
+    return 0;
+
+  double L = basic_system->getInitialLength();
+  double jsx = 1.0 / L;
+
+
+  const int numSections = points.size();
+  for (int i = 0; i < numSections; i++) {
+
+    double xL  = points[i].point;
+    double xL1 = xL - 1.0;
+    double wtL = points[i].weight * L;
+
+    VectorND<nsr> sp;
+    sp.zero();
+
+    this->addLoadAtSection(sp, points[i].point*L);
+
+    MatrixND<nsr,nsr> fse = points[i].material->template getFlexibility<nsr,scheme>(State::Init);
+
+    VectorND<nsr> e = fse*sp;
+
+    for (int ii = 0; ii < nsr; ii++) {
+      double tmp;
+      double dei = e[ii] * wtL;
+      switch (scheme[ii]) {
+      case FrameStress::N:
+        v0[0] += dei;
+        break;
+      case FrameStress::Vy:
+        tmp = jsx * dei;
+        v0[1] += tmp;
+        v0[2] += tmp;
+        break;
+      case FrameStress::Vz:
+        tmp = jsx * dei;
+        v0[3] += tmp;
+        v0[4] += tmp;
+        break;
+      case FrameStress::My:
+        v0[3] += xL1 * dei;
+        v0[4] += xL  * dei;
+        break;
+      case FrameStress::Mz:
+        v0[1] += xL1 * dei;
+        v0[2] += xL  * dei;
+        break;
+      default: break;
+      }
+    }
+  }
+
+  return 0;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+void
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::Print(OPS_Stream& s, int flag)
+{
+  const int nip = points.size();
+  const ID& node_tags = this->getExternalNodes();
+
+  if (flag == OPS_PRINT_PRINTMODEL_JSON) {
+    s << "\t\t" << "{";
+    s << "\"name\": " << this->getTag() << ", ";
+    s << "\"type\": \"" << this->getClassType() 
+                        << "<" << NIP << ", " << nsr << ", " << nwm <<  ">" << "\"";
+    s << ", ";
+
+    s << "\"nodes\": [" << node_tags(0) << ", " 
+                        << node_tags(1) << "]";
+    s << ", ";
+
+    // Mass
+    double mass;
+    if (getIntegral(Field::Density, State::Init, mass) == 0)
+      s << "\"mass\": " << mass;
+    else
+      s << "\"massperlength\": " << density;
+    s << ", ";
+    s << "\"mass_flag\": " << mass_flag;
+    s << ", ";
+    s << "\"shear_flag\": " << shear_flag;
+    s << ", ";
+
+    // Integration points
+    s << "\"sections\": [";
+    for (decltype(points.size()) i = 0; i < points.size() - 1; ++i)
+      s << points[i].material->getTag() << ", ";
+    s << points[points.size() - 1].material->getTag() 
+      << "]";
+    s << ", ";
+
+    s << "\"transform\": " << basic_system->getTag();
+    s << ", ";
+
+    s << "\"integration\": ";
+    stencil->Print(s, flag);
+    s << "}";
+  }
+
+  if (flag == OPS_PRINT_CURRENTSTATE) {
+    s << "\nElement: " << this->getTag() << " Type: ForceFrame3d ";
+    s << "\tNumber of Sections: " << nip;
+    s << "\tMass density: " << density << "\n";
+    stencil->Print(s, flag);
+
+    for (int i = 0; i < nip; i++)
+      points[i].material->Print(s, flag);
+  }
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+Response*
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::setResponse(const char** argv, int argc, OPS_Stream& output)
+{
+  Response* theResponse = nullptr;
+  const ID& node_tags = this->getExternalNodes();
+
+  output.tag("ElementOutput");
+  output.attr("eleType", this->getClassType());
+  output.attr("eleTag", this->getTag());
+  output.attr("node1",  node_tags(0));
+  output.attr("node2",  node_tags(1));
+
+  //
+  // compare argv[0] for known response types
+  //
+
+  // Global forces
+  if (strcmp(argv[0], "forces") == 0 || 
+      strcmp(argv[0], "force") == 0 ||
+      strcmp(argv[0], "globalForce") == 0 ||
+      strcmp(argv[0], "globalForces") == 0) {
+
+    output.tag("ResponseType", "Px_1");
+    output.tag("ResponseType", "Py_1");
+    output.tag("ResponseType", "Pz_1");
+    output.tag("ResponseType", "Mx_1");
+    output.tag("ResponseType", "My_1");
+    output.tag("ResponseType", "Mz_1");
+    output.tag("ResponseType", "Px_2");
+    output.tag("ResponseType", "Py_2");
+    output.tag("ResponseType", "Pz_2");
+    output.tag("ResponseType", "Mx_2");
+    output.tag("ResponseType", "My_2");
+    output.tag("ResponseType", "Mz_2");
+
+    theResponse = new ElementResponse(this, Respond::GlobalForce, Vector(NEN*NDF));
+
+  // Local force
+  } else if (strcmp(argv[0], "localForce") == 0 || 
+             strcmp(argv[0], "localForces") == 0) {
+
+    output.tag("ResponseType", "N_1");
+    output.tag("ResponseType", "Vy_1");
+    output.tag("ResponseType", "Vz_1");
+    output.tag("ResponseType", "T_1");
+    output.tag("ResponseType", "My_1");
+    output.tag("ResponseType", "Mz_1");
+    output.tag("ResponseType", "N_2");
+    output.tag("ResponseType", "Vy_2");
+    output.tag("ResponseType", "Vz_2");
+    output.tag("ResponseType", "T_2");
+    output.tag("ResponseType", "My_2");
+    output.tag("ResponseType", "Mz_2");
+
+    theResponse = new ElementResponse(this, Respond::LocalForce, Vector(NEN*NDF));
+
+  // Basic force
+  } else if (strcmp(argv[0], "basicForce") == 0 || 
+             strcmp(argv[0], "basicForces") == 0) {
+
+    output.tag("ResponseType", "N");
+    output.tag("ResponseType", "Mz_1");
+    output.tag("ResponseType", "Mz_2");
+    output.tag("ResponseType", "My_1");
+    output.tag("ResponseType", "My_2");
+    output.tag("ResponseType", "T");
+
+    theResponse = new ElementResponse(this, Respond::BasicForce, Vector(NBV));
+
+  // basic stiffness
+  } else if (strcmp(argv[0], "basicStiffness") == 0) {
+
+    output.tag("ResponseType", "N");
+    output.tag("ResponseType", "Mz_1");
+    output.tag("ResponseType", "Mz_2");
+    output.tag("ResponseType", "My_1");
+    output.tag("ResponseType", "My_2");
+    output.tag("ResponseType", "T");
+
+    theResponse = new ElementResponse(this, Respond::BasicStiff, Matrix(6, 6));
+
+  // 3: Chord rotation
+  } else if (strcmp(argv[0], "chordRotation") == 0 || 
+             strcmp(argv[0], "chordDeformation") == 0 ||
+             strcmp(argv[0], "basicDeformation") == 0) {
+
+    output.tag("ResponseType", "eps");
+    output.tag("ResponseType", "thetaZ_1");
+    output.tag("ResponseType", "thetaZ_2");
+    output.tag("ResponseType", "thetaY_1");
+    output.tag("ResponseType", "thetaY_2");
+    output.tag("ResponseType", "thetaX");
+
+    theResponse = new ElementResponse(this, 3, Vector(6));
+
+  // 4: Plastic rotation
+  } else if (strcmp(argv[0], "plasticRotation") == 0 ||
+             strcmp(argv[0], "plasticDeformation") == 0) {
+
+    output.tag("ResponseType", "epsP");
+    output.tag("ResponseType", "thetaZP_1");
+    output.tag("ResponseType", "thetaZP_2");
+    output.tag("ResponseType", "thetaYP_1");
+    output.tag("ResponseType", "thetaYP_2");
+    output.tag("ResponseType", "thetaXP");
+
+    theResponse = new ElementResponse(this, Respond::BasicPlasticDeformation, Vector(6));
+
+  // 5: Point of inflection
+  } else if (strcmp(argv[0], "inflectionPoint") == 0) {
+    theResponse = new ElementResponse(this, 5, Vector(2));
+
+  // 6: Tangent drift
+  } else if (strcmp(argv[0], "tangentDrift") == 0) {
+    theResponse = new ElementResponse(this, 6, Vector(4));
+
+  } else if (strcmp(argv[0], "RayleighForces") == 0 || 
+             strcmp(argv[0], "rayleighForces") == 0) {
+
+    theResponse = new ElementResponse(this, 12, Vector(NEN*NDF));
+
+  } else if (strcmp(argv[0], "sections") == 0) {
+    if (this->setState(State::Init) != 0)
+      return nullptr;
+
+    CompositeResponse* theCResponse = new CompositeResponse();
+    int numResponse                 = 0;
+    const int numSections = points.size();
+    double L = basic_system->getInitialLength();
+
+    for (int i = 0; i < numSections; i++) {
+      output.tag("GaussPointOutput");
+      output.attr("number", i + 1);
+      output.attr("eta", points[i].point * L);
+
+      Response* theSectionResponse = points[i].material->setResponse(&argv[1], argc - 1, output);
+
+      if (theSectionResponse != nullptr)
+        numResponse = theCResponse->addResponse(theSectionResponse);
+    }
+
+    if (numResponse == 0) // no valid responses found
+      delete theCResponse;
+    else
+      theResponse = theCResponse;
+  }
+
+  // 10-11: Integration
+  else if (strcmp(argv[0], "integrationPoints") == 0)
+    theResponse = new ElementResponse(this, 10, Vector(points.size()));
+
+  else if (strcmp(argv[0], "integrationWeights") == 0)
+    theResponse = new ElementResponse(this, 11, Vector(points.size()));
+
+  // 110-111: sections
+  else if (strcmp(argv[0], "sectionTags") == 0)
+    theResponse = new ElementResponse(this, 110, ID(points.size()));
+
+  else if (strcmp(argv[0], "sectionDisplacements") == 0) {
+    opserr << "sectionDisplacements is not implemented\n";
+    return nullptr;
+  }
+
+  else if (strcmp(argv[0], "cbdiDisplacements") == 0) {
+    opserr << "cbdiDisplacements is not implemented\n";
+    // theResponse = new ElementResponse(this, 112, Matrix(20, 3));
+    return nullptr;
+  }
+
+
+  else if (strstr(argv[0], "section") != nullptr) {
+
+    if (argc > 1) {
+
+      const int nip = points.size();
+      int sectionNum = atoi(argv[1]);
+
+      if (sectionNum > 0 && sectionNum <= nip && argc > 2) {
+        if (this->setState(State::Init) != 0)
+          return nullptr;
+
+        output.tag("GaussPointOutput");
+        output.attr("number", sectionNum);
+        output.attr("eta", 2.0 * points[sectionNum - 1].point - 1.0);
+
+        if (argc > 2 && strcmp(argv[2], "tangent") == 0) {
+          // stiffness
+          theResponse       = new ElementResponse(this, Respond::ResultantStiffness, Matrix(nsr, nsr));
+          Information& info = theResponse->getInformation();
+          info.theInt       = sectionNum;
+        }
+        else if (argc > 2 && strcmp(argv[2], "dsdh") == 0) {
+          // dsdh 
+          int order         = points[sectionNum - 1].material->getOrder();
+          theResponse       = new ElementResponse(this, Respond::ResultantGradient, Vector(order));
+          Information& info = theResponse->getInformation();
+          info.theInt       = sectionNum;
+        }
+        else {
+          theResponse = points[sectionNum - 1].material->setResponse(&argv[2], argc - 2, output);
+        }
+
+        output.endTag();
+      }
+      else if (sectionNum == 0) { 
+        // argv[1] was not an int, we want all sections,
+
+        CompositeResponse* theCResponse = new CompositeResponse();
+        int numResponse                 = 0;
+        double xi[NIP];
+        double L = basic_system->getInitialLength();
+        const int numSections = points.size();
+        stencil->getSectionLocations(numSections, L, xi);
+
+        for (int i = 0; i < numSections; i++) {
+
+          output.tag("GaussPointOutput");
+          output.attr("number", i + 1);
+          output.attr("eta", points[i].point * L);
+
+          Response* theSectionResponse = points[i].material->setResponse(&argv[1], argc - 1, output);
+
+          if (theSectionResponse != nullptr) {
+            numResponse = theCResponse->addResponse(theSectionResponse);
+          }
+        }
+
+        if (numResponse == 0) // no valid responses found
+          delete theCResponse;
+        else
+          theResponse = theCResponse;
+      }
+    }
+  }
+  //by SAJalali
+  else if (strcmp(argv[0], "energy") == 0) {
+    return new ElementResponse(this, 2000, 0.0);
+  }
+
+  if (theResponse == nullptr) {
+    theResponse = basic_system->setResponse(argv, argc, output);
+  }
+
+  output.endTag();
+
+  return theResponse;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getResponse(int responseID, Information& info)
+{
+  THREAD_LOCAL Vector vp(6);
+  THREAD_LOCAL MatrixND<NBV,NBV> fe{};
+
+  if (responseID == Respond::GlobalForce)
+    return info.setVector(this->getResistingForce());
+
+  else if (responseID == Respond::LocalForce) {
+    // TODO: Warping DOF
+    THREAD_LOCAL VectorND<NEN*NDF> v_resp{};
+    THREAD_LOCAL Vector v_wrap(&v_resp[0], NEN*NDF);
+
+    double p0[5]{};
+    double L = basic_system->getInitialLength();
+    // TODO: Use vector<12>
+    // for (auto load : frame_loads) {
+    //   load->addParticularBoundary(p0, L, 
+    //       Eye3, // TODO
+    //       basic_system->t.getRotation());
+    // }
+    // Axial
+    double N  = q_pres[0];
+    v_resp(6) =  N;
+    v_resp(0) = -N + p0[0];
+
+    // Torsion
+    double T  = q_pres[5];
+    v_resp(9) =  T;
+    v_resp(3) = -T;
+
+    // Moments about z and shears along y
+    double M1     = q_pres[imz];
+    double M2     = q_pres[jmz];
+    v_resp(5)  = M1;
+    v_resp(11) = M2;
+    double V      = (M1 + M2) / L;
+    v_resp(1)  =  V + p0[1];
+    v_resp(7)  = -V + p0[2];
+
+    // Moments about y and shears along z
+    M1         = q_pres[imy];
+    M2         = q_pres[jmy];
+    v_resp(4)  = M1;
+    v_resp(10) = M2;
+    V          = (M1 + M2) / L;
+    v_resp(2)  = -V + p0[3];
+    v_resp(8)  =  V + p0[4];
+
+    return info.setVector(v_wrap);
+  }
+
+  // Chord rotation
+  else if (responseID == 3) {
+    vp = basic_system->getBasicTrialDisp();
+    return info.setVector(vp);
+  }
+
+  else if (responseID == Respond::BasicForce)
+    return info.setVector(q_pres);
+
+  //
+  else if (responseID == 19) {
+    Matrix Kwrap(K_pres.data(), NBV, NBV);
+    return info.setMatrix(Kwrap);
+  }
+
+  // Ks
+  else if (responseID == Respond::ResultantStiffness) {
+    int i = info.theInt;
+    MatrixND<nsr,nsr> K = points[i-1].material->template getTangent<nsr,scheme>(State::Pres);
+    Matrix Kwrap(K.data(), nsr, nsr);
+    return info.setMatrix(Kwrap);
+  }
+
+  // Plastic rotation
+  else if (responseID == 4) {
+    this->getInitialFlexibility(fe);
+    vp = basic_system->getBasicTrialDisp();
+    Matrix feWrap(fe.data(), NBV, NBV);
+    Vector qWrap(&q_pres[0], NBV);
+    vp.addMatrixVector(1.0, feWrap, qWrap, -1.0);
+    Vector v0(6);
+    this->getInitialDeformations(v0);
+    vp.addVector(1.0, v0, -1.0);
+    return info.setVector(vp);
+  }
+
+  else if (responseID == 10) {
+    // "integrationPoints" response
+    // ensure we have L, xi[] and wt[]
+    if (this->setState(State::Init) != 0)
+      return -1;
+
+    double L = basic_system->getInitialLength();
+    const int nip = points.size();
+    Vector locs(nip);
+    for (int i = 0; i < nip; i++)
+      locs[i] = points[i].point * L;
+
+    return info.setVector(locs);
+  }
+
+  else if (responseID == 11) {
+    // ensure we have L, xi[] and wt[]
+    if (this->setState(State::Init) != 0)
+      return -1;
+
+    double L = basic_system->getInitialLength();
+
+    const int nip = points.size();
+    Vector weights(nip);
+    for (int i = 0; i < nip; i++)
+      weights(i) = points[i].weight * L;
+
+    return info.setVector(weights);
+  }
+
+  else if (responseID == 110) {
+    const int numSections = points.size();
+    ID tags(numSections);
+    for (int i = 0; i < numSections; i++)
+      tags(i) = points[i].material->getTag();
+    return info.setID(tags);
+  }
+
+  else if (responseID == 12)
+    return info.setVector(this->getRayleighDampingForces());
+
+  // Point of inflection
+  else if (responseID == 5) {
+    static Vector LI(2);
+    LI(0) = 0.0;
+    LI(1) = 0.0;
+
+    double L = basic_system->getInitialLength();
+
+    if (std::fabs(q_pres[imz] + q_pres[jmz]) > DBL_EPSILON)
+      LI(0) = q_pres[imz] / (q_pres[imz] + q_pres[jmz]) * L;
+
+    if (std::fabs(q_pres[imy] + q_pres[jmy]) > DBL_EPSILON)
+      LI(1) = q_pres[imy] / (q_pres[imy] + q_pres[jmy]) * L;
+
+    return info.setVector(LI);
+  }
+
+  // Tangent drift
+  else if (responseID == 6) {
+    double d2z = 0.0;
+    double d2y = 0.0;
+    double d3z = 0.0;
+    double d3y = 0.0;
+
+    double L = basic_system->getInitialLength();
+
+    double wts[NIP];
+    const int numSections = points.size();
+    stencil->getSectionWeights(numSections, L, wts);
+
+    double pts[NIP];
+    stencil->getSectionLocations(numSections, L, pts);
+
+    // Location of inflection point from node I
+    double LIz = 0.0;
+    if (fabs(q_pres[imz] + q_pres[jmz]) > DBL_EPSILON)
+      LIz = q_pres[imz] / (q_pres[imz] + q_pres[jmz]) * L;
+
+    double LIy = 0.0;
+    if (fabs(q_pres[imy] + q_pres[jmy]) > DBL_EPSILON)
+      LIy = q_pres[imy] / (q_pres[imy] + q_pres[jmy]) * L;
+
+    for (int i = 0; i < numSections; i++) {
+      double x       = points[i].point * L;
+      const ID& type = points[i].material->getType();
+      double kappa   = 0.0;
+      if (x < LIz) {
+        for (int j = 0; j < nsr; j++)
+          if (type(j) == FrameStress::Mz)
+            kappa += points[i].es[j];
+        double b = -LIz + x;
+        d2z += (wts[i] * L) * kappa * b;
+      }
+      kappa = 0.0;
+      if (x < LIy) {
+        for (int j = 0; j < nsr; j++)
+          if (type(j) == FrameStress::My)
+            kappa += points[i].es[j];
+        double b = -LIy + x;
+        d2y += (wts[i] * L) * kappa * b;
+      }
+    }
+
+    // Hinge tangent drift contribution is zero for standard BeamIntegration rules.
+
+    for (int i = numSections - 1; i >= 0; i--) {
+      double x       = pts[i] * L;
+      double kappa   = 0.0;
+      if (x > LIz) {
+        for (int j = 0; j < nsr; j++)
+          if (scheme[j] == FrameStress::Mz)
+            kappa += points[i].es[j];
+        double b = x - LIz;
+        d3z += (wts[i] * L) * kappa * b;
+      }
+      kappa = 0.0;
+      if (x > LIy) {
+        for (int j = 0; j < nsr; j++)
+          if (scheme[j] == FrameStress::My)
+            kappa += points[i].es[j];
+        double b = x - LIy;
+        d3y += (wts[i] * L) * kappa * b;
+      }
+    }
+
+    // Hinge tangent drift contribution is zero for standard BeamIntegration rules.
+
+    static Vector d(4);
+    d(0) = d2z;
+    d(1) = d3z;
+    d(2) = d2y;
+    d(3) = d3y;
+    return info.setVector(d);
+  }
+
+  else if (responseID == 2000) {
+    const int numSections = points.size();
+    double xi[NIP];
+    double L = basic_system->getInitialLength();
+    stencil->getSectionWeights(numSections, L, xi);
+    double energy = 0;
+    for (int i = 0; i < numSections; i++) {
+      energy += points[i].material->getEnergy() * points[i].point * L;
+    }
+    return info.setDouble(energy);
+  }
+
+  return -1;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getResponseSensitivity(int responseID, int gradNumber, Information& info)
+{
+  // Basic deformation sensitivity
+  if (responseID == 3) {
+    const Vector& dvdh = basic_system->getBasicDisplTotalGrad(gradNumber);
+    return info.setVector(dvdh);
+  }
+
+  // Basic force sensitivity
+  else if (responseID == 7) {
+    static Vector dqdh(6);
+    dqdh.Zero();
+
+    const Vector& dvdh = basic_system->getBasicDisplTotalGrad(gradNumber);
+
+    Matrix Kwrap(K_pres.data(), NBV, NBV);
+    dqdh.addMatrixVector(0.0, Kwrap, dvdh, 1.0);
+
+    dqdh.addVector(1.0, this->getBasicForceGrad(gradNumber), 1.0);
+
+    return info.setVector(dqdh);
+  }
+
+  // dsdh
+  else if (responseID == Respond::ResultantGradient) {
+    int sectionNum = info.theInt;
+
+    VectorND<nsr> dsdh{};
+
+    if (eleLoads.size() > 0)
+      this->getStressGrad(dsdh, sectionNum - 1, gradNumber);
+
+    static Vector dqdh(6);
+    {
+      // Response 7
+      const Vector& dvdh = basic_system->getBasicDisplTotalGrad(gradNumber);
+
+      Matrix Kwrap(K_pres.data(), NBV, NBV);
+    dqdh.addMatrixVector(0.0, Kwrap, dvdh, 1.0);
+
+      dqdh.addVector(1.0, this->getBasicForceGrad(gradNumber), 1.0);
+    }
+
+    const int numSections = points.size();
+    double L   = basic_system->getInitialLength();
+    double jsx = 1.0 / L;
+    double pts[NIP];
+    stencil->getSectionLocations(numSections, L, pts);
+
+    const ID& code = points[sectionNum - 1].material->getType();
+
+    double xL  = pts[sectionNum - 1];
+    double xL1 = xL - 1.0;
+
+    for (int ii = 0; ii < nsr; ii++) {
+      switch (scheme[ii]) {
+      case FrameStress::N:  dsdh(ii) += dqdh(jnx); break;
+      case FrameStress::Mz: dsdh(ii) += xL1 * dqdh(imz) + xL * dqdh(jmz); break;
+      case FrameStress::Vy: dsdh(ii) += jsx * (dqdh(1) + dqdh(2)); break;
+      case FrameStress::My: dsdh(ii) += xL1 * dqdh(3) + xL * dqdh(4); break;
+      case FrameStress::Vz: dsdh(ii) += jsx * (dqdh(3) + dqdh(4)); break;
+      case FrameStress::T:  dsdh(ii) += dqdh(jmx); break;
+      default:              dsdh(ii) += 0.0; break;
+      }
+    }
+
+    double dLdh   = basic_system->getLengthGrad();
+    double d1oLdh = basic_system->getd1overLdh();
+
+    double dptsdh[NIP];
+    stencil->getLocationsDeriv(numSections, L, dLdh, dptsdh);
+    double dxLdh = dptsdh[sectionNum - 1]; // - xL/L*dLdh;
+
+    for (int j = 0; j < nsr; j++) {
+      switch (code(j)) {
+      case FrameStress::Mz:
+        dsdh(j) += dxLdh * (q_pres[imz] + q_pres[jmz]);
+        //dsdh(j) -= dLdh*xL/L*(Se(1)+Se(2));
+        break;
+      case FrameStress::Vy: dsdh(j) += d1oLdh * (q_pres[imz] + q_pres[jmz]); break;
+      case FrameStress::My: dsdh(j) += dxLdh  * (q_pres[imy] + q_pres[jmy]); break;
+      case FrameStress::Vz: dsdh(j) += d1oLdh * (q_pres[imy] + q_pres[jmy]); break;
+      default:                  break;
+      }
+    }
+    return info.setVector(dsdh);
+  }
+  else
+    return -1;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::setParameter(const char** argv, int argc, Parameter& param)
+{
+  if (argc < 1)
+    return -1;
+
+  int result = -1;
+
+  // If the parameter belongs to the element itself
+  if ((strcmp(argv[0], "rho") == 0) ||
+      (strcmp(argv[0], "density") == 0)) {
+    param.setValue(density);
+    use_density = true;
+    return param.addObject(1, this);
+  }
+
+  // Section response
+  if (strstr(argv[0], "sectionX") != nullptr) {
+    if (argc > 2) {
+      double sectionLoc = atof(argv[1]);
+
+      const int numSections = points.size();
+      double xi[NIP];
+      double L = basic_system->getInitialLength();
+      stencil->getSectionLocations(numSections, L, xi);
+
+      sectionLoc /= L;
+
+      float minDistance = fabs(xi[0] - sectionLoc);
+      int sectionNum    = 0;
+      for (int i = 1; i < numSections; i++) {
+        if (fabs(points[i].point - sectionLoc) < minDistance) {
+          minDistance = fabs(points[i].point - sectionLoc);
+          sectionNum  = i;
+        }
+      }
+
+      return points[sectionNum].material->setParameter(&argv[2], argc - 2, param);
+    }
+  }
+
+  // If the parameter belongs to a particular section or lower
+  if (strstr(argv[0], "section") != nullptr) {
+
+    if (argc < 3)
+      return -1;
+
+    // Get section number
+    int sectionNum = atoi(argv[1]);
+
+    if (sectionNum > 0 && sectionNum <= (int)points.size())
+      return points[sectionNum - 1].material->setParameter(&argv[2], argc - 2, param);
+
+    else
+      return -1;
+  }
+
+  // If the parameter belongs to all sections or lower
+  if (strstr(argv[0], "allSections") != nullptr) {
+
+    if (argc < 2)
+      return -1;
+
+    for (GaussPoint& point : points) {
+      int ok = point.material->setParameter(&argv[1], argc - 1, param);
+      if (ok != -1)
+        result = ok;
+    }
+
+    return result;
+  }
+
+  if (strstr(argv[0], "integration") != nullptr) {
+
+    if (argc < 2)
+      return -1;
+
+    return stencil->setParameter(&argv[1], argc - 1, param);
+  }
+
+  // Default, send to everything
+
+  for (GaussPoint& point : points) {
+    int ok = point.material->setParameter(argv, argc, param);
+    if (ok != -1)
+      result = ok;
+  }
+
+  int ok = stencil->setParameter(argv, argc, param);
+  if (ok != -1)
+    result = ok;
+
+  return result;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::updateParameter(int parameterID, Information& info)
+{
+  if (parameterID == 1) {
+    this->density = info.theDouble;
+    total_mass = density * basic_system->getInitialLength();
+    use_density = true;
+    return 0;
+  } else
+    return -1;
+}
+
+
+// template <int NIP, int nsr, int nwm, int shear_flag>
+// int
+// ForceFrame3d<NIP,nsr,nwm,shear_flag>::activateParameter(int passedParameterID)
+// {
+//   parameterID = passedParameterID;
+//   return 0;
+// }
+
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+const Vector&
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getResistingForceSensitivity(int gradNumber)
+{
+  static Vector P(NEN*NDF);
+  P.Zero();
+
+  VectorND<NBV> dqdh = this->getBasicForceGrad(gradNumber);
+
+  // Transform forces
+  double dp0dh[6]{};
+  this->addReactionGrad(dp0dh, gradNumber, basic_system->getLengthGrad());
+  Vector dp0dhVec(dp0dh, 6);
+
+  if (basic_system->isShapeSensitivity()) {
+    //
+    // dqdh += K dvdh|_ug
+    //
+    dqdh.addMatrixVector(1.0, K_pres,
+                         basic_system->getBasicDisplFixedGrad(), 1.0);
+
+    // dAdh^T q
+    P = basic_system->getGlobalResistingForceShapeSensitivity(q_pres, dp0dhVec, gradNumber);
+  }
+
+  // A^T (dqdh + k dAdh u)
+  P += basic_system->getGlobalResistingForce(dqdh, dp0dhVec);
+
+  return P;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+int
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::commitSensitivity(int gradNumber, int numGrads)
+{
+  //
+  //
+  //
+
+  int err = 0;
+
+  double L   = basic_system->getInitialLength();
+  double jsx = 1.0 / L;
+
+  const int numSections = points.size();
+
+  double pts[NIP];
+  double wts[NIP];
+  stencil->getSectionLocations(numSections, L, pts);
+  stencil->getSectionWeights(numSections, L, wts);
+
+  double dLdh = basic_system->getLengthGrad();
+
+  double dptsdh[NIP];
+  stencil->getLocationsDeriv(numSections, L, dLdh, dptsdh);
+
+  double d1oLdh = basic_system->getd1overLdh();
+
+  // Response 7
+  VectorND<NBV> dqdh = this->getBasicForceGrad(gradNumber);
+
+  // dvdh = A u` + A` u
+  const Vector& dvdh = basic_system->getBasicDisplTotalGrad(gradNumber);
+  dqdh.addMatrixVector(1.0, K_pres, dvdh, 1.0);
+
+
+  //
+  // Compute and commit de for each section
+  //
+  for (int i = 0; i < numSections; i++) {
+
+    double xL  = pts[i];
+    double xL1 = xL - 1.0;
+
+    double dxLdh = dptsdh[i];
+
+    VectorND<nsr> ds{};
+
+    // Add sensitivity wrt element loads
+    // if (eleLoads.size() > 0)
+    //   this->getStressGrad(ds, i, gradNumber);
+
+
+    for (int j = 0; j < nsr; j++) {
+      switch (scheme[j]) {
+      case FrameStress::N:  ds(j) += dqdh(jnx); break;
+      case FrameStress::Vy: ds(j) += jsx * (dqdh(imz) + dqdh(jmz)); break;
+      case FrameStress::Vz: ds(j) += jsx * (dqdh(imy) + dqdh(jmy)); break;
+      case FrameStress::T:  ds(j) +=        dqdh(jmx); break;
+      case FrameStress::My: ds(j) +=  xL1 * dqdh(imy) + xL * dqdh(jmy); break;
+      case FrameStress::Mz: ds(j) +=  xL1 * dqdh(imz) + xL * dqdh(jmz); break;
+      default:              ds(j) += 0.0; break;
+      }
+    }
+
+    ds -= points[i].material->template getResultantGradient<nsr, scheme>(gradNumber, true);
+
+    for (int j = 0; j < nsr; j++) {
+      switch (scheme[j]) {
+      case FrameStress::Mz: ds(j) += dxLdh  * (q_pres[imz] + q_pres[jmz]); break;
+      case FrameStress::Vy: ds(j) += d1oLdh * (q_pres[imz] + q_pres[jmz]); break;
+      case FrameStress::My: ds(j) += dxLdh  * (q_pres[imy] + q_pres[jmy]); break;
+      case FrameStress::Vz: ds(j) += d1oLdh * (q_pres[imy] + q_pres[jmy]); break;
+      default: break;
+      }
+    }
+
+    VectorND<nsr> de{};
+    const MatrixND<nsr,nsr> Fs = points[i].material->template getFlexibility<nsr,scheme>();
+    de.addMatrixVector(0.0, Fs, ds, 1.0);
+
+    err += points[i].material->template commitGradient<nsr, scheme>(de, gradNumber, numGrads);
+  }
+
+  return err;
+}
+
+
+template <int NIP, int nsr, int nwm, int shear_flag>
+VectorND<6+nwm*2>
+ForceFrame3d<NIP,nsr,nwm,shear_flag>::getBasicForceGrad(int gradNumber)
+{
+  // computedqdh
+  double L   = basic_system->getInitialLength();
+  // double jsx = 1.0 / L;
+
+  const int numSections = points.size();
+  // double wts[NIP];
+  // stencil->getSectionWeights(numSections, L, wts);
+
+  double dLdh = basic_system->getLengthGrad();
+
+  double dptsdh[NIP];
+  stencil->getLocationsDeriv(numSections, L, dLdh, dptsdh);
+
+  double dwtsdh[NIP];
+  stencil->getWeightsDeriv(numSections, L, dLdh, dwtsdh);
+
+  double d1oLdh = basic_system->getd1overLdh();
+
+  ForceInterpolation<nsr,nwm,NBV,NDF,scheme> interp{};
+
+  //
+  // Integrate dvdh
+  //
+  VectorND<NBV> dvdh{};
+  for (int i = 0; i < numSections; i++) {
+    double xL  = points[i].point;
+    // double xL1 = xL - 1.0;
+    double wtL = points[i].weight * L;
+
+
+    double dxLdh  = dptsdh[i]; // - xL/L*dLdh;
+    double dwtLdh = points[i].weight*dLdh  +  dwtsdh[i] * L;
+
+
+    // Get section stress resultant gradient
+
+    VectorND<nsr> dspdh{};
+
+    // Add sensitivity wrt element loads
+    if (eleLoads.size() > 0)
+      this->getStressGrad(dspdh, i, gradNumber);
+
+    VectorND<nsr> dsdh = points[i].material->template getResultantGradient<nsr,scheme>(gradNumber, true);
+    dsdh -= dspdh;
+
+    {
+      const MatrixND<nsr,NBV>& dB = interp.getDB(dxLdh, d1oLdh);
+      dsdh.addMatrixVector(1.0, dB, dvdh, -wtL);
+    }
+
+    const MatrixND<nsr,nsr> fs = points[i].material->template getFlexibility<nsr,scheme>();
+
+    VectorND<nsr> dedh = fs*dsdh;
+    const MatrixND<nsr,NBV>& B = interp.b(xL, L);
+    dvdh.addMatrixTransposeVector(B, dedh, wtL);
+
+    const VectorND<nsr>& e = points[i].es;
+    dvdh.addMatrixTransposeVector(B, e, -dwtLdh);
+
+    const MatrixND<nsr,NBV>& dB = interp.getDB(dxLdh, d1oLdh);
+    dvdh.addMatrixTransposeVector(dB, e, -wtL);
+  }
+
+  return K_pres*dvdh;
+}
+
+

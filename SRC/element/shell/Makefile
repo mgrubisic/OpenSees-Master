@@ -2,6 +2,8 @@ include ../../../Makefile.def
 
 OBJS       = ShellMITC4.o \
 	ShellMITC9.o \
+	IGAShellMITC9.o \
+	ShellANDeS.o \
 	ShellDKGQ.o \
 	ShellNLDKGQ.o \
 	ShellDKGT.o \

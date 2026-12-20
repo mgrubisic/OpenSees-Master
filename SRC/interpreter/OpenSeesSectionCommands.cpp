@@ -112,6 +112,8 @@ void* OPS_ReinforcedConcreteLayeredMembraneSection();	// M. J. Nunez - UChile
 void* OPS_LayeredMembraneSection();	// M. J. Nunez - UChile
 void* OPS_ElasticMembraneSection();	// M. J. Nunez - UChile
 void* OPS_PipeSection();
+void* OPS_ElasticFrameSection();
+void* OPS_FrameFiberSection();
 
 namespace {
     static FiberSection2d* theActiveFiberSection2d = 0;
@@ -271,6 +273,8 @@ namespace {
     static int setUpFunctions(void)
     {
 	functionMap.insert(std::make_pair("Elastic", &OPS_ElasticSection));
+	functionMap.insert(std::make_pair("ElasticFrame", &OPS_ElasticFrameSection));
+	functionMap.insert(std::make_pair("FrameFiber", &OPS_FrameFiberSection));
 	functionMap.insert(std::make_pair("ElasticBD", &OPS_ElasticBDShearSection2d));
 	functionMap.insert(std::make_pair("Fiber", &OPS_FiberSection));
 	functionMap.insert(std::make_pair("fiberSec", &OPS_FiberSection));

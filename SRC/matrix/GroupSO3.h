@@ -5,26 +5,22 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Copyright (c) 2025, Claudio M. Perez
+// Copyright (c) 2025, OpenSees/Xara Developers
 // All rights reserved.  No warranty, explicit or implicit, is provided.
 //
 // This source code is licensed under the BSD 2-Clause License.
 // See LICENSE file or https://opensource.org/licenses/BSD-2-Clause
 //
-// Please cite the following resource in any derivative works:
-//
-// Perez, C.M., and Filippou F.C.. "On Nonlinear Geometric Transformations
-//     of Finite Elements" Int. J. Numer. Meth. Engrg. 2024; 
-//     https://doi.org/10.1002/nme.7506
-//
 //===----------------------------------------------------------------------===//
-
 //
-// References:
+// The following resource should be cited in derivative works:
 //
 // [1] Perez, C.M., and Filippou F.C.. "On Nonlinear Geometric Transformations
 //     of Finite Elements" Int. J. Numer. Meth. Engrg. 2024; 
 //     https://doi.org/10.1002/nme.7506
+//
+//
+// Additional References:
 //
 // [2] Ritto-Corrêa, M. and Camotim, D. (2002) "On the differentiation of the
 //     Rodrigues formula and its significance for the vector-like parameterization
@@ -59,6 +55,7 @@
 #include "Versor.h"
 #include "Matrix3D.h"
 #include "Vector3D.h"
+
 using OpenSees::Matrix3D;
 using OpenSees::Versor;
 
@@ -86,9 +83,14 @@ template <typename Vec3Type>
 static inline constexpr Matrix3D
 Hat(const Vec3Type &u) noexcept
 {
-  return Matrix3D {{  0  ,  u[2], -u[1],
-                    -u[2],   0  ,  u[0],
-                     u[1], -u[0],   0  }};
+  Matrix3D H{};
+  H(0,1) = -u[2];  H(0,2) =  u[1];
+  H(1,0) =  u[2];  H(1,2) = -u[0];
+  H(2,0) = -u[1];  H(2,1) =  u[0];
+  return H;
+  // return Matrix3D {{  0  ,  u[2], -u[1],
+  //                   -u[2],   0  ,  u[0],
+  //                    u[1], -u[0],   0  }};
 }
 
 
@@ -128,7 +130,7 @@ GibSO3(const Vector3D &vec, double *a, double *b=nullptr, double *c=nullptr) noe
 //
   double angle2 =  vec.dot(vec);
 
-  if (angle2  <= 1e-12) {
+  if (angle2  < 1e-12) {
     //
     // Maclaurin series in Horner form
     //
@@ -136,7 +138,6 @@ GibSO3(const Vector3D &vec, double *a, double *b=nullptr, double *c=nullptr) noe
       a[0]   =   1.0        - angle2*(1.0/2.0   - angle2*(1.0/6.0    - angle2/24.0));
       a[1]   =   1.0        - angle2*(1.0/6.0   - angle2*(1.0/120.0  - angle2/5040.0));
       a[2]   =   0.5        - angle2*(1.0/24.0  - angle2*(1.0/720.0  - angle2/40320.0));
-      // a[3]   =   1.0/6.0    - angle2/(1.0/120.0 - angle2/(1.0/5040.0 - angle2/362880.0));
       a[3]   =   1.0/6.0    - angle2*(1.0/120.0 - angle2*(1.0/5040.0 - angle2/362880.0));
     }
     if (b != nullptr) {
@@ -157,11 +158,11 @@ GibSO3(const Vector3D &vec, double *a, double *b=nullptr, double *c=nullptr) noe
     // Use formulas of Equation (A8) from [1]
     //
     double angle  = vec.norm();
-    double sn     = std::sin(angle);
-    double cs     = std::cos(angle);
     double angle3 = angle*angle2;
     double angle4 = angle*angle3;
     double angle5 = angle*angle4;
+    double sn     = std::sin(angle);
+    double cs     = std::cos(angle);
                                                     
     if (a != nullptr) {
       a[0] = cs;
@@ -209,7 +210,7 @@ CayleyFromVersor(const Versor &q)
 
 // R = (q0^2 - q' * q)*I + 2 * q * q' + 2*q0*S(q);
 static inline Matrix3D
-MatrixFromVersor(const Versor &q)
+MatrixFromVersor(const Versor &q) noexcept
 {
   Matrix3D R{};
 
@@ -227,7 +228,7 @@ MatrixFromVersor(const Versor &q)
 
 // Form rotation axis vector from a quaternion
 static inline Vector3D
-VectorFromVersor(const Versor& q)
+VectorFromVersor(const Versor& q) noexcept
 {
   // Initialize to zero
   Vector3D theta{};
@@ -268,13 +269,13 @@ VectorFromVersor(const Versor& q)
 //
 
 static inline Matrix3D
-ExpSO3(const Vector3D &theta)
+ExpSO3(const Vector3D &theta) noexcept
 {
   // Form the first Gib coefficients
   double a[4];
 
   Matrix3D R = Eye3;
-  if (GibSO3(theta, a) > 1e-16) {
+  if (GibSO3(theta, a) > 1e-14) {
     R.addSpin(theta, a[1]);
     R.addSpinSquare(theta, a[2]);
   }
@@ -353,7 +354,7 @@ TanSO3(const Vector3D &vec, char repr='L')
 
 
 inline Matrix3D
-TExpSO3(const Vector3D &v)
+TExpSO3(const Vector3D &v) noexcept
 {
 // Compute the right differential of the exponential on SO(3) using the formula in
 // Equation (A11) in [1]:
@@ -376,7 +377,7 @@ TExpSO3(const Vector3D &v)
 
 
 inline Matrix3D
-ddTanSO3(const Vector3D &v, const Vector3D &p, const Vector3D &q)
+ddTanSO3(const Vector3D &v, const Vector3D &p, const Vector3D &q) noexcept
 {
   //
   //    return a[3]*psq + b[1]*p.dot(q)*Eye3
@@ -458,7 +459,7 @@ dExpSO3(const Vector3D &v, const Vector3D &p)
 
 
 inline Vector3D
-LogSO3(const Matrix3D &R)
+LogSO3(const Matrix3D &R) noexcept
 {
   //===--------------------------------------------------------------------===//
   //
@@ -528,7 +529,7 @@ namespace Utility {
 template<typename T, std::size_t N>
 constexpr T horner(T x2, const std::array<T,N>& c) noexcept
 {
-  // Evaluate  c0 + c1*x2 + c2*x2² + ...  with Horner's rule (and FMA if available).
+  // Evaluate  c0 + c1*x2 + c2*x2^2 + ...  with Horner's rule.
   T y = c.back();
   for (std::size_t i = N-1; i-- > 0; )
       y = std::fma(x2, y, c[i]);
@@ -536,7 +537,7 @@ constexpr T horner(T x2, const std::array<T,N>& c) noexcept
 }
 
 static inline double 
-dLogConst(double angle, double& a3, double& b3)
+dLogConst(double angle, double& a3, double& b3) noexcept
 {
   //
   // a3 == eta
@@ -551,10 +552,11 @@ dLogConst(double angle, double& a3, double& b3)
   double angle6 = angle*angle5;
 
   double a1;
-  if (std::fabs(angle) > tol) [[unlikely]] {
+  if (std::fabs(angle) > tol)  {
     // a0 = 1.0 + angle2/2.0;
     a1 = ahalf/std::tan(ahalf);
 
+    // eta
     a3 = (1.0 - a1)/angle2;
     // a3 = (2.0*sn - angle*(1.0+cs))/(2.0*angle2*sn);
     // a3 = (1.0 - 0.5*angle*cot(0.5*angle))/angle2;
@@ -563,6 +565,7 @@ dLogConst(double angle, double& a3, double& b3)
     // b3 = (angle*(angle + std::sin(angle)) - 8.0*hsn*hsn)/(4.0*angle4*hsn*hsn);
     // b3 = std::fma(angle, angle + sn, 4.0*(cs - 1.0))/(2.0*angle4*(1.0 - cs));
     // b3 = std::fma(angle, angle + 2.0*hsn*hcs, -8.0*hsn*hsn)/(4.0*angle4*hsn*hsn);
+    // mu
     b3 = std::fma(a1, a1 + 1.0, 0.25 * angle2 - 2.0)/angle4;
   }
   else {
@@ -619,7 +622,7 @@ RescaleVector(const Vector3D &v, double &angle)
 }
 
 inline Matrix3D
-dLogSO3(const Vector3D &v, double* a=nullptr)
+dLogSO3(const Vector3D &v, double* a=nullptr) noexcept
 {
   //===--------------------------------------------------------------------===//
   //
@@ -641,7 +644,7 @@ dLogSO3(const Vector3D &v, double* a=nullptr)
 }
 
 inline Matrix3D 
-ddLogSO3(const Vector3D& u, const Vector3D& p)
+ddLogSO3(const Vector3D& u, const Vector3D& p) noexcept
 {
   //
   // -0.5*Hat(v) + eta*(Eye3*th.dot(v) + th.bun(v) - 2.*v.bun(th)) + mu*St2*v.bun(th);

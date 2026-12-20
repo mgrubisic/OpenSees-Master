@@ -1,22 +1,14 @@
 //===----------------------------------------------------------------------===//
 //
 //                                   xara
+//
+//===----------------------------------------------------------------------===//
 //                              https://xara.so
-//
 //===----------------------------------------------------------------------===//
 //
-// Copyright (c) 2025, Claudio M. Perez
-// All rights reserved.  No warranty, explicit or implicit, is provided.
-//
-// This source code is licensed under the BSD 2-Clause License.
-// See LICENSE file or https://opensource.org/licenses/BSD-2-Clause
-//
-//===----------------------------------------------------------------------===//
-//
-#ifndef blasdecl_H
-#define blasdecl_H
+#pragma once
 
-#ifndef _WIN32
+#if !defined(_MSC_VER)
 # define  DAXPY  daxpy_
 # define  DSCAL  dscal_
 # define  DGEMV  dgemv_
@@ -98,5 +90,3 @@ int  DPBTRS(char *UPLO,
            double *A, int *LDA, double *B, int *LDB, 
            int *INFO);
 }
-
-#endif // blasdecl_H

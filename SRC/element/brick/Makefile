@@ -1,7 +1,10 @@
 include ../../../Makefile.def
 
 OBJS       = Brick.o \
+	Brick02.o \
 	Twenty_Node_Brick.o \
+	TotalLagrangianFD8NodeBrick.o \
+	TotalLagrangianFD20NodeBrick.o \
 	shp3d.o \
 	BbarBrick.o \
 	BbarBrickWithSensitivity.o \

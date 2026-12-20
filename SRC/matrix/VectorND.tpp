@@ -1,37 +1,10 @@
 //===----------------------------------------------------------------------===//
 //
 //                                   xara
+//
+//===----------------------------------------------------------------------===//
 //                              https://xara.so
-//
 //===----------------------------------------------------------------------===//
-//
-// Copyright (c) 2025, Claudio M. Perez
-// All rights reserved.  No warranty, explicit or implicit, is provided.
-//
-// This source code is licensed under the BSD 2-Clause License.
-// See LICENSE file or https://opensource.org/licenses/BSD-2-Clause
-//
-//===----------------------------------------------------------------------===//
-//
-/* ****************************************************************** **
-**    OpenSees - Open System for Earthquake Engineering Simulation    **
-**          Pacific Earthquake Engineering Research Center            **
-**                                                                    **
-**                                                                    **
-** (C) Copyright 1999, The Regents of the University of California    **
-** All Rights Reserved.                                               **
-**                                                                    **
-** Commercial use of this program without express permission of the   **
-** University of California, Berkeley, is strictly prohibited.  See   **
-** file 'COPYRIGHT'  in main directory for information on usage and   **
-** redistribution,  and for a DISCLAIMER OF ALL WARRANTIES.           **
-**                                                                    **
-** Developed by:                                                      **
-**   Frank McKenna (fmckenna@ce.berkeley.edu)                         **
-**   Gregory L. Fenves (fenves@ce.berkeley.edu)                       **
-**   Filip C. Filippou (filippou@ce.berkeley.edu)                     **
-**                                                                    **
-** ****************************************************************** */
 //
 #include <assert.h>
 #include "VectorND.h"
@@ -39,6 +12,17 @@
 
 
 namespace OpenSees {
+
+
+template <index_t N, typename T>
+inline constexpr T
+VectorND<N,T>::sum() const noexcept
+{
+  T sum = 0.0;
+  for (index_t i = 0; i < N; ++i)
+    sum += values[i];
+  return sum;
+}
 
 template <index_t N, typename T>
 template <int ir, int nr> inline void
@@ -87,6 +71,45 @@ VectorND<N,T>::extract(int a) noexcept
   for (int i=0; i<nr; i++)
     v[i] = (*this)[a+i];
   return v;
+}
+
+
+template <index_t N, typename T>
+template <int NC>
+inline void
+VectorND<N,T>::addMatrixVector(const MatrixND<N, NC, double> &m, const VectorND<NC>& v, double otherFact) noexcept
+{
+  // want: this += m * v * otherFact
+
+  const double *matrixDataPtr = m.data();
+  const double *otherDataPtr = &v[0];
+  for (int i=0; i<NC; i++) {
+    double otherData = *otherDataPtr++ * otherFact;
+    for (int j=0; j<N; j++)
+      values[j] += *matrixDataPtr++ * otherData;
+  }
+}
+
+
+template <index_t N, typename T>
+template <int NC>
+inline void
+VectorND<N,T>::addMatrixVector(double thisFact, const MatrixND<N, NC, double> &m, const VectorND<NC>& v, double otherFact) noexcept
+{
+  // want: this = this * thisFact + m * v * otherFact
+  if (thisFact == 0.0)
+    this->zero();
+  else
+    for (int i=0; i<N; i++)
+      values[i] *= thisFact;
+
+  const double *matrixDataPtr = m.data();
+  const double *otherDataPtr = &v[0];
+  for (int i=0; i<NC; i++) {
+    double otherData = *otherDataPtr++ * otherFact;
+    for (int j=0; j<N; j++)
+      values[j] += *matrixDataPtr++ * otherData;
+  }
 }
 
 #ifdef XARA_VECTOR_FRIENDS
@@ -157,26 +180,28 @@ inline int
 VectorND<N,T>::addMatrixVector(double thisFact, const MatrixND<N, NC, double> &m, const Vector& v, double otherFact)
 {
   // check the sizes are compatable
-  assert(NC == v.sz);
+  assert(NC == v.Size());
 
   // see if quick return
   if (thisFact == 1.0 && otherFact == 0.0)
     return 0;
 
-  else {
-    int incr = 1,
-            i = N,
-            n = NC;
-      DGEMV("N", &i, &n,
-            &otherFact,
-            &m(0,0), &i,
-            v.theData, &incr,
-            &thisFact,
-            values,
-            &incr);
+  if (thisFact == 0.0) {
+    for (int i = 0; i < N; ++i)
+      values[i] = 0.0;
+  } else if (thisFact != 1.0) {
+    for (int i = 0; i < N; ++i)
+      values[i] *= thisFact;
+  }
 
-    return 0;
-  } 
+  if (otherFact != 0.0) {
+    for (int j = 0; j < NC; ++j) {
+      const double vj = v(j) * otherFact;
+      for (int i = 0; i < N; ++i)
+        values[i] += m(i, j) * vj;
+    }
+  }
+  return 0;
 }
 
 
@@ -186,24 +211,40 @@ inline int
 VectorND<N,T>::addMatrixTransposeVector(double thisFact, const MatrixND<NR, N, double> &m, const Vector &v, double otherFact)
 {
   // check the sizes are compatable
-  assert(NR == v.sz);
-
+  assert(NR == v.Size());
 
   if (thisFact == 1.0 && otherFact == 0.0)
     return 0;
 
-  else {
-    int incr = 1,
-            i = NR,
-            n = N;
-    DGEMV("T", &i, &n,
-          &otherFact,
-          &m(0,0), &i,
-          v.theData, &incr,
-          &thisFact,
-          values,   &incr);
-    return 0;
-  } 
+  if (thisFact == 0.0) {
+    for (int i = 0; i < N; ++i)
+      values[i] = 0.0;
+  } else if (thisFact != 1.0) {
+    for (int i = 0; i < N; ++i)
+      values[i] *= thisFact;
+  }
+
+  if (otherFact != 0.0) {
+    for (int i = 0; i < N; ++i) {
+      double sum = 0.0;
+      for (int j = 0; j < NR; ++j)
+        sum += m(j, i) * v(j);
+      values[i] += otherFact * sum;
+    }
+  }
+  return 0;
+}
+
+
+template <index_t N, typename T>
+template <int NR>
+inline int
+VectorND<N,T>::addMatrixTransposeVector(const MatrixND<NR, N, double> &m, const VectorND<NR>& v, double otherFact)
+{
+  for (int i=0; i<N; i++)
+    for (int j=0; j<NR; j++)
+      values[i] += m(j,i) * v[j] * otherFact;
+  return 0;
 }
 
 

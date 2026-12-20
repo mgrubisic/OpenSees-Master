@@ -1,55 +1,41 @@
-//===----------------------------------------------------------------------===//
-//
-//                                   xara
-//                              https://xara.so
-//
-//===----------------------------------------------------------------------===//
-//
-// Copyright (c) 2025, Claudio M. Perez
-// All rights reserved.  No warranty, explicit or implicit, is provided.
-//
-// This source code is licensed under the BSD 2-Clause License.
-// See LICENSE file or https://opensource.org/licenses/BSD-2-Clause
-//
-//===----------------------------------------------------------------------===//
 //
 // adapted from https://caps.gsfc.nasa.gov/simpson/software/m66inv_f90.txt
 //
+// TODO: Do symmetric version
 //
 #include <math.h>
 
-
 #define a11  a[ 0]
-#define a12  a[6]
+#define a21  a[ 1]
+#define a31  a[ 2]
+#define a41  a[ 3]
+#define a51  a[ 4]
+#define a61  a[ 5]
+#define a12  a[ 6]
+#define a22  a[ 7]
 #define a13  a[12]
 #define a14  a[18]
 #define a15  a[24]
 #define a16  a[30]
-#define a21  a[ 1]
-#define a22  a[7]
 #define a23  a[13]
 #define a24  a[19]
 #define a25  a[25]
 #define a26  a[31]
-#define a31  a[ 2]
-#define a32  a[8]
+#define a32  a[ 8]
 #define a33  a[14]
 #define a34  a[20]
 #define a35  a[26]
 #define a36  a[32]
-#define a41  a[3]
-#define a42  a[9]
+#define a42  a[ 9]
 #define a43  a[15]
 #define a44  a[21]
 #define a45  a[27]
 #define a46  a[33]
-#define a51  a[4]
 #define a52  a[10]
 #define a53  a[16]
 #define a54  a[22]
 #define a55  a[28]
 #define a56  a[34]
-#define a61  a[5]
 #define a62  a[11]
 #define a63  a[17]
 #define a64  a[23]
@@ -910,34 +896,26 @@ int cmx_inv6(const double a[36], double *ainv, int*ok_flag__)
             - a23*a36*
             a42*a55*a64
             - a26*a32*a43*a55*a64
-            + a22*a36*a43*
-            a55*a64
+            + a22*a36*a43*a55*a64
             + a23*a32*a46*a55*a64
-            - a22*a33*a46*a55*
-            a64
+            - a22*a33*a46*a55*a64
             - a25*a33*a42*a56*a64
             + a23*a35*a42*a56*a64
-            + 
-            a25*a32*a43*a56*a64
+            + a25*a32*a43*a56*a64
             - a22*a35*a43*a56*a64
-            - a23*
-            a32*a45*a56*a64
+            - a23*a32*a45*a56*a64
             + a22*a33*a45*a56*a64
-            - a26*a34*
-            a43*a52*a65
+            //
+            - a26*a34*a43*a52*a65
             + a24*a36*a43*a52*a65
-            + a26*a33*a44*
-            a52*a65
+            + a26*a33*a44*a52*a65
             - a23*a36*a44*a52*a65
-            - a24*a33*a46*a52*
-            a65
+            - a24*a33*a46*a52*a65
             + a23*a34*a46*a52*a65
             + a26*a34*a42*a53*a65
-            - 
-            a24*a36*a42*a53*a65
+            - a24*a36*a42*a53*a65
             - a26*a32*a44*a53*a65
-            + a22*
-            a36*a44*a53*a65
+            + a22*a36*a44*a53*a65
             + a24*a32*a46*a53*a65
             - a22*a34*
             a46*a53*a65
@@ -984,14 +962,11 @@ int cmx_inv6(const double a[36], double *ainv, int*ok_flag__)
             + 
             a23*a32*a45*a54*a66
             - a22*a33*a45*a54*a66
-            - a24*
-            a33*a42*a55*a66
+            - a24*a33*a42*a55*a66
             + a23*a34*a42*a55*a66
-            + a24*a32*
-            a43*a55*a66
+            + a24*a32*a43*a55*a66
             - a22*a34*a43*a55*a66
-            - a23*a32*a44*
-            a55*a66
+            - a23*a32*a44*a55*a66
             + a22*a33*a44*a55*a66;
     cofactor[1] = -a16*a35*a44*a53*a62
             + a15*a36*a44*a53*a62 
@@ -1140,95 +1115,68 @@ int cmx_inv6(const double a[36], double *ainv, int*ok_flag__)
             - a13*a24*
             a46*a55*a62
             - a15*a24*a43*a56*a62
-            + a14*a25*a43*
-            a56*a62
+            + a14*a25*a43*a56*a62
             + a15*a23*a44*a56*a62
-            - a13*a25*a44*a56*
-            a62
+            - a13*a25*a44*a56*a62
             - a14*a23*a45*a56*a62
             + a13*a24*a45*a56*a62
-            - 
-            a16*a25*a44*a52*a63
+            - a16*a25*a44*a52*a63
             + a15*a26*a44*a52*a63
-            + a16*
-            a24*a45*a52*a63
+            + a16*a24*a45*a52*a63
             - a14*a26*a45*a52*a63
-            - a15*a24*
-            a46*a52*a63
+            - a15*a24*a46*a52*a63
             + a14*a25*a46*a52*a63
-            + a16*a25*a42*
-            a54*a63
+            + a16*a25*a42*a54*a63
             - a15*a26*a42*a54*a63
-            - a16*a22*a45*a54*
-            a63
+            - a16*a22*a45*a54*a63
             + a12*a26*a45*a54*a63
             + a15*a22*a46*a54*a63
-            - 
-            a12*a25*a46*a54*a63
+            - a12*a25*a46*a54*a63
             - a16*a24*a42*a55*a63
-            + a14*
-            a26*a42*a55*a63
+            + a14*a26*a42*a55*a63
             + a16*a22*a44*a55*a63
-            - a12*a26*
-            a44*a55*a63
+            - a12*a26*a44*a55*a63
             - a14*a22*a46*a55*a63
-            + a12*a24*a46*
-            a55*a63
+            + a12*a24*a46*a55*a63
             + a15*a24*a42*a56*a63
-            - a14*a25*a42*a56*
-            a63
+            - a14*a25*a42*a56*a63
             - a15*a22*a44*a56*a63
             + a12*a25*a44*a56*a63
-            + 
-            a14*a22*a45*a56*a63
+            + a14*a22*a45*a56*a63
             - a12*a24*a45*a56*a63
-            + a16*
-            a25*a43*a52*a64
+
+            + a16*a25*a43*a52*a64
             - a15*a26*a43*a52*a64
-            - a16*a23*
-            a45*a52*a64
+            - a16*a23*a45*a52*a64
             + a13*a26*a45*a52*a64
-            + a15*a23*a46*
-            a52*a64
+            + a15*a23*a46*a52*a64
             - a13*a25*a46*a52*a64
-            - a16*a25*a42*a53*
-            a64
+            - a16*a25*a42*a53*a64
             + a15*a26*a42*a53*a64
             + a16*a22*a45*a53*a64
-            - 
-            a12*a26*a45*a53*a64
+            - a12*a26*a45*a53*a64
             - a15*a22*a46*a53*a64
-            + a12*
-            a25*a46*a53*a64
+            + a12*a25*a46*a53*a64
             + a16*a23*a42*a55*a64
-            - a13*a26*
-            a42*a55*a64
+            - a13*a26*a42*a55*a64
             - a16*a22*a43*a55*a64
-            + a12*a26*a43*
-            a55*a64
+            + a12*a26*a43*a55*a64
             + a13*a22*a46*a55*a64
-            - a12*a23*a46*a55*
-            a64
+            - a12*a23*a46*a55*a64
             - a15*a23*a42*a56*a64
             + a13*a25*a42*a56*a64
-            + 
-            a15*a22*a43*a56*a64
+            + a15*a22*a43*a56*a64
             - a12*a25*a43*a56*a64
-            - a13*
-            a22*a45*a56*a64
+            - a13*a22*a45*a56*a64
             + a12*a23*a45*a56*a64
-            - a16*a24*
-            a43*a52*a65
+            - a16*a24*a43*a52*a65
             + a14*a26*a43*a52*a65
-            + a16*a23*a44*
-            a52*a65
+            + a16*a23*a44*a52*a65
             - a13*a26*a44*a52*a65
-            - a14*a23*a46*a52*
-            a65
+            - a14*a23*a46*a52*a65
             + a13*a24*a46*a52*a65
             + a16*a24*a42*a53*a65
-            - 
-            a14*a26*a42*a53*a65
+            - a14*a26*a42*a53*a65
             - a16*a22*a44*a53*a65
             + a12*
             a26*a44*a53*a65
@@ -1501,8 +1449,7 @@ int cmx_inv6(const double a[36], double *ainv, int*ok_flag__)
             + a12*a26*a33*
             a45*a64
             + a13*a22*a36*a45*a64
-            - a12*a23*a36*a45*
-            a64
+            - a12*a23*a36*a45*a64
             - a15*a23*a32*a46*a64
             + a13*a25*a32*a46*a64
             + 
@@ -1537,17 +1484,13 @@ int cmx_inv6(const double a[36], double *ainv, int*ok_flag__)
             a65
             - a13*a22*a36*a44*a65
             + a12*a23*a36*a44*a65
-            + 
-            a14*a23*a32*a46*a65
+            + a14*a23*a32*a46*a65
             - a13*a24*a32*a46*a65
-            - a14*
-            a22*a33*a46*a65
+            - a14*a22*a33*a46*a65
             + a12*a24*a33*a46*a65
-            + a13*a22*
-            a34*a46*a65
+            + a13*a22*a34*a46*a65
             - a12*a23*a34*a46*a65
-            + a15*a24*a33*
-            a42*a66
+            + a15*a24*a33*a42*a66
             - a14*a25*a33*a42*a66
             - a15*a23*a34*a42*
             a66
@@ -1559,27 +1502,20 @@ int cmx_inv6(const double a[36], double *ainv, int*ok_flag__)
             + a14*
             a25*a32*a43*a66
             + a15*a22*a34*a43*a66
-            - a12*a25*
-            a34*a43*a66
+            - a12*a25*a34*a43*a66
             - a14*a22*a35*a43*a66
-            + a12*a24*a35*
-            a43*a66
+            + a12*a24*a35*a43*a66
             + a15*a23*a32*a44*a66
-            - a13*a25*a32*a44*
-            a66
+            - a13*a25*a32*a44*a66
             - a15*a22*a33*a44*a66
             + a12*a25*a33*a44*a66
-            + 
-            a13*a22*a35*a44*a66
+            + a13*a22*a35*a44*a66
             - a12*a23*a35*a44*a66
-            - a14*
-            a23*a32*a45*a66
+            - a14*a23*a32*a45*a66
             + a13*a24*a32*a45*a66
-            + a14*a22*
-            a33*a45*a66
+            + a14*a22*a33*a45*a66
             - a12*a24*a33*a45*a66
-            - a13*a22*a34*
-            a45*a66
+            - a13*a22*a34*a45*a66
             + a12*a23*a34*a45*a66;
     cofactor[5] = -a16*a25*a34*a43*a52
             + a15*a26*a34*a43*a52 

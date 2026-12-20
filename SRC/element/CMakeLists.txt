@@ -34,6 +34,7 @@ add_subdirectory(tetrahedron)
 add_subdirectory(triangle)
 add_subdirectory(shell)
 add_subdirectory(brick)
+add_subdirectory(Frame)
 
 
 add_subdirectory(zeroLength)
