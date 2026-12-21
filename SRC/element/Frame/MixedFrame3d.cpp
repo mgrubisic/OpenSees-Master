@@ -1213,6 +1213,28 @@ MixedFrame3d::getSectionTangent(int sec, int type, MatrixND<NDM_SECTION, NDM_SEC
 
 
 void
+MixedFrame3d::getSectionStress(int sec, Vector& fSection, double& torsion)
+{
+  int order      = sections[sec]->getOrder();
+  const ID& code = sections[sec]->getType();
+
+  fSection.Zero();
+  torsion = 0.0;
+
+  const Vector& sectionForce = sections[sec]->getStressResultant();
+  for (int i = 0; i < order; i++) {
+    switch (code(i)) {
+    case FrameStress::N:  fSection(0) = sectionForce(i); break;
+    case FrameStress::Mz: fSection(1) = sectionForce(i); break;
+    case FrameStress::My: fSection(2) = sectionForce(i); break;
+    case FrameStress::T:  torsion     = sectionForce(i); break;
+    default:              break;
+    }
+  }
+}
+
+
+void
 MixedFrame3d::setSectionDeformation(int sec, Vector& defSection, double& twist)
 {
   int order      = sections[sec]->getOrder();
