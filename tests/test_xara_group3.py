@@ -6,7 +6,10 @@
 """
 import math
 import pytest
-import openseespy.opensees as ops
+try:
+    import opensees as ops
+except ImportError:
+    import openseespy.opensees as ops
 
 
 # ---------------------------------------------------------------------------
