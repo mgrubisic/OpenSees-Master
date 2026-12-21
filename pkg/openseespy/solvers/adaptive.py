@@ -106,6 +106,21 @@ class AdaptiveConfig:
     print_every: int = 1
     logger: Optional[Callable[[str], None]] = None
 
+    # HPC / MPI parallel execution control (Supek / Padobran / OpenSeesMP)
+    # - "auto"        : "distributed" when ops.getNP() > 1, else "serial"
+    # - "distributed" : 1 partitioned model across MPI ranks (lock-step MPI sync + ParallelDisplacementControl)
+    # - "independent" : N independent models/records across ranks (no MPI sync, serial DisplacementControl)
+    # - "serial"      : force single-rank behavior without MPI calls
+    parallel_mode: str = "auto"
+    mpi_comm: Any = None  # optional mpi4py communicator (e.g. MPI.COMM_WORLD or split subcomm)
+
+    def __post_init__(self) -> None:
+        valid_modes = ("auto", "serial", "distributed", "independent")
+        if self.parallel_mode not in valid_modes:
+            raise ValueError(
+                f"Unknown parallel_mode {self.parallel_mode!r}. Expected one of: {', '.join(valid_modes)}."
+            )
+
     def effective_min_factor_increment(self) -> float:
         return self.min_factor if self.min_factor_increment is None else self.min_factor_increment
 
@@ -314,6 +329,8 @@ def _resolve_config(
     verbose: Optional[bool] = None,
     raise_on_failure: Optional[bool] = None,
     print_every: Optional[int] = None,
+    parallel_mode: Optional[str] = None,
+    mpi_comm: Any = None,
 ) -> AdaptiveConfig:
     if config is not None:
         return config
@@ -324,6 +341,10 @@ def _resolve_config(
         overrides["raise_on_failure"] = raise_on_failure
     if print_every is not None:
         overrides["print_every"] = print_every
+    if parallel_mode is not None:
+        overrides["parallel_mode"] = parallel_mode
+    if mpi_comm is not None:
+        overrides["mpi_comm"] = mpi_comm
     return AdaptiveConfig.from_preset(
         preset or "stko",
         algorithm=algorithm,
@@ -332,8 +353,14 @@ def _resolve_config(
     )
 
 
+def _as_float_list(val: Any) -> List[float]:
+    if isinstance(val, (list, tuple)):
+        return [float(x) for x in val]
+    return [float(val)]
+
+
 class _AdaptiveRunnerBase:
-    """Shared convergence, fallback, hook, and logging machinery."""
+    """Shared convergence, fallback, MPI synchronization, hook, and logging machinery."""
 
     def __init__(
         self,
@@ -358,6 +385,92 @@ class _AdaptiveRunnerBase:
         self.on_after_step: List[Callable[[StepState], Any]] = list(on_after_step or [])
         self.record_history = record_history
         self.pid, self.np = _get_mpi_info(self.ops)
+        self.effective_parallel_mode = self._resolve_parallel_mode()
+        self._mpi_comm, self._mpi_max_op = self._resolve_mpi_backend()
+
+    def _resolve_parallel_mode(self) -> str:
+        mode = self.config.parallel_mode
+        if mode == "serial":
+            return "serial"
+        if mode == "independent":
+            return "independent"
+        if mode in ("auto", "distributed"):
+            return "distributed" if self.np > 1 else "serial"
+        raise ValueError(f"Unknown parallel_mode {mode!r}")
+
+    def _resolve_mpi_backend(self) -> Tuple[Any, Any]:
+        """Resolve optional mpi4py communicator when running in distributed MPI mode."""
+        if self.effective_parallel_mode != "distributed" or self.np <= 1:
+            return None, None
+        if self.config.mpi_comm is not None:
+            try:
+                from mpi4py import MPI
+                return self.config.mpi_comm, MPI.MAX
+            except Exception:
+                return self.config.mpi_comm, None
+        try:
+            from mpi4py import MPI
+            if MPI.Is_initialized():
+                comm = MPI.COMM_WORLD
+                if comm.Get_size() == self.np:
+                    return comm, MPI.MAX
+        except Exception:
+            pass
+        return None, None
+
+    def _mpi_allreduce_max(self, values: Tuple[int, ...]) -> Tuple[int, ...]:
+        """Collective element-wise MAX across all ranks in distributed MPI mode.
+
+        Uses ``mpi4py`` when available (lowest overhead on Cray Slingshot / OpenMPI),
+        falling back cleanly to OpenSeesPy's built-in ``send`` / ``recv`` / ``Bcast``.
+        """
+        if self.effective_parallel_mode != "distributed" or self.np <= 1:
+            return values
+
+        # Backend 1: explicit or auto-detected mpi4py communicator
+        if self._mpi_comm is not None:
+            if self._mpi_max_op is not None:
+                res = self._mpi_comm.allreduce(list(values), op=self._mpi_max_op)
+            else:
+                res = self._mpi_comm.allreduce(list(values))
+            return tuple(int(round(v)) for v in res)
+
+        # Backend 2: built-in OpenSeesPy MPI commands (no mpi4py required)
+        if all(hasattr(self.ops, fn) for fn in ("send", "recv", "Bcast")):
+            fvals = [float(v) for v in values]
+            if self.pid == 0:
+                acc = list(fvals)
+                for src in range(1, self.np):
+                    rec = _as_float_list(self.ops.recv("-pid", src))
+                    for i in range(min(len(acc), len(rec))):
+                        if rec[i] > acc[i]:
+                            acc[i] = rec[i]
+                self.ops.Bcast(*acc)
+                return tuple(int(round(v)) for v in acc)
+            self.ops.send("-pid", 0, *fvals)
+            rec = _as_float_list(self.ops.Bcast())
+            return tuple(int(round(v)) for v in rec[: len(values)])
+
+        return values
+
+    def _mpi_sync_status(self, local_ok: int) -> int:
+        """Ensure every rank agrees on step success/failure (prevents MPI deadlock)."""
+        if self.effective_parallel_mode != "distributed" or self.np <= 1:
+            return local_ok
+        failed = 1 if local_ok != 0 else 0
+        mag = abs(local_ok) if local_ok != 0 else 0
+        any_failed, max_mag = self._mpi_allreduce_max((failed, mag))
+        if any_failed == 0:
+            return 0
+        return -max(1, max_mag)
+
+    def _mpi_sync_step_metrics(self, num_iter: int, after_err: int) -> Tuple[int, int]:
+        """Synchronize ``(num_iter, after_err)`` across ranks so step factors remain bit-identical."""
+        if self.effective_parallel_mode != "distributed" or self.np <= 1:
+            return num_iter, after_err
+        err_flag = 1 if after_err != 0 else 0
+        g_iter, g_err = self._mpi_allreduce_max((int(num_iter), err_flag))
+        return g_iter, g_err
 
     def add_hook(
         self,
@@ -372,12 +485,16 @@ class _AdaptiveRunnerBase:
             self.on_after_step.append(on_after)
 
     def _log(self, msg: str) -> None:
-        if self.pid != 0 or not self.config.verbose:
+        if not self.config.verbose:
             return
+        if self.effective_parallel_mode == "distributed" and self.pid != 0:
+            return
+        prefix = f"[rank {self.pid}] " if (self.effective_parallel_mode == "independent" and self.np > 1) else ""
+        text = f"{prefix}{msg}"
         if self.config.logger is not None:
-            self.config.logger(msg)
+            self.config.logger(text)
         else:
-            print(msg, flush=True)
+            print(text, flush=True)
 
     def _apply_primary_controls(self) -> None:
         if self.config.primary_algorithm is not None:
@@ -389,7 +506,7 @@ class _AdaptiveRunnerBase:
         """Try one step with primary algorithm, then optional fallbacks & relaxed tol."""
         cfg = self.config
         used_label = cfg.primary_algorithm.label() if cfg.primary_algorithm else "current"
-        ok = int(analyze_fn())
+        ok = self._mpi_sync_status(int(analyze_fn()))
         if ok == 0:
             return 0, used_label
 
@@ -400,7 +517,7 @@ class _AdaptiveRunnerBase:
                     alt.apply(self.ops)
                 except Exception:
                     continue
-                ok = int(analyze_fn())
+                ok = self._mpi_sync_status(int(analyze_fn()))
                 if ok == 0:
                     used_label = alt.label()
                     self._apply_primary_controls()
@@ -413,7 +530,7 @@ class _AdaptiveRunnerBase:
             try:
                 relaxed[1] = float(relaxed[1]) * cfg.relaxed_tol_factor
                 self.ops.test(*relaxed)
-                ok = int(analyze_fn())
+                ok = self._mpi_sync_status(int(analyze_fn()))
                 if ok == 0:
                     used_label = f"{used_label}[tol*{cfg.relaxed_tol_factor:g}]"
                     self._apply_primary_controls()
@@ -606,6 +723,9 @@ class AdaptiveLoadControl(_AdaptiveRunnerBase):
                 alg_counts[alg_used] = alg_counts.get(alg_used, 0) + 1
 
                 after_err = self._run_after_hooks(state)
+                num_iter, after_err = self._mpi_sync_step_metrics(num_iter, after_err)
+                state.num_iter = num_iter
+                max_iter_seen = max(max_iter_seen, num_iter)
 
                 if increment % max(1, cfg.print_every) == 0 or elapsed >= self.total_duration - time_tol:
                     self._log(
@@ -738,7 +858,9 @@ class AdaptiveDisplacementControl(_AdaptiveRunnerBase):
             self.integrator_name = integrator_name
         else:
             self.integrator_name = (
-                "ParallelDisplacementControl" if self.np > 1 else "DisplacementControl"
+                "ParallelDisplacementControl"
+                if self.effective_parallel_mode == "distributed"
+                else "DisplacementControl"
             )
 
     def run(self) -> AnalysisResult:
@@ -836,6 +958,9 @@ class AdaptiveDisplacementControl(_AdaptiveRunnerBase):
                     alg_counts[alg_used] = alg_counts.get(alg_used, 0) + 1
 
                     after_err = self._run_after_hooks(state)
+                    num_iter, after_err = self._mpi_sync_step_metrics(num_iter, after_err)
+                    state.num_iter = num_iter
+                    max_iter_seen = max(max_iter_seen, num_iter)
 
                     if increment % max(1, cfg.print_every) == 0 or abs(du_cum - DU) <= max(1.0e-12, abs(DU) * 1.0e-9):
                         self._log(
@@ -1037,6 +1162,9 @@ class AdaptiveTransient(_AdaptiveRunnerBase):
                 alg_counts[alg_used] = alg_counts.get(alg_used, 0) + 1
 
                 after_err = self._run_after_hooks(state)
+                num_iter, after_err = self._mpi_sync_step_metrics(num_iter, after_err)
+                state.num_iter = num_iter
+                max_iter_seen = max(max_iter_seen, num_iter)
 
                 if increment % max(1, cfg.print_every) == 0 or elapsed >= self.total_duration - time_tol:
                     self._log(
@@ -1179,6 +1307,13 @@ class AdaptiveArcLength(_AdaptiveRunnerBase):
         if method not in self._VALID_METHODS:
             raise ValueError(
                 f"Unknown arc-length method {method!r}. Expected one of: {', '.join(self._VALID_METHODS)}."
+            )
+        if self.effective_parallel_mode == "distributed" and self.np > 1:
+            raise RuntimeError(
+                "AdaptiveArcLength is not supported in parallel_mode='distributed' (np > 1) because "
+                "OpenSees has no distributed arc-length integrator. Use AdaptiveDisplacementControl "
+                "(ParallelDisplacementControl) for partitioned models, or set parallel_mode='independent' "
+                "for embarrassingly parallel per-rank parameter sweeps."
             )
 
         self.total_steps = int(total_steps)
@@ -1366,6 +1501,8 @@ def analyze_load_control(
     verbose: Optional[bool] = None,
     raise_on_failure: Optional[bool] = None,
     print_every: Optional[int] = None,
+    parallel_mode: Optional[str] = None,
+    mpi_comm: Any = None,
     ops: Any = None,
     stage: int = 1,
     on_before_step: Optional[Sequence[Callable[[StepState], Any]]] = None,
@@ -1381,6 +1518,8 @@ def analyze_load_control(
         verbose=verbose,
         raise_on_failure=raise_on_failure,
         print_every=print_every,
+        parallel_mode=parallel_mode,
+        mpi_comm=mpi_comm,
     )
     return AdaptiveLoadControl(
         total_duration,
@@ -1412,6 +1551,8 @@ def analyze_displacement_control(
     verbose: Optional[bool] = None,
     raise_on_failure: Optional[bool] = None,
     print_every: Optional[int] = None,
+    parallel_mode: Optional[str] = None,
+    mpi_comm: Any = None,
     ops: Any = None,
     stage: int = 1,
     on_before_step: Optional[Sequence[Callable[[StepState], Any]]] = None,
@@ -1427,6 +1568,8 @@ def analyze_displacement_control(
         verbose=verbose,
         raise_on_failure=raise_on_failure,
         print_every=print_every,
+        parallel_mode=parallel_mode,
+        mpi_comm=mpi_comm,
     )
     return AdaptiveDisplacementControl(
         control_node,
@@ -1457,6 +1600,8 @@ def analyze_transient(
     verbose: Optional[bool] = None,
     raise_on_failure: Optional[bool] = None,
     print_every: Optional[int] = None,
+    parallel_mode: Optional[str] = None,
+    mpi_comm: Any = None,
     ops: Any = None,
     stage: int = 1,
     on_before_step: Optional[Sequence[Callable[[StepState], Any]]] = None,
@@ -1472,6 +1617,8 @@ def analyze_transient(
         verbose=verbose,
         raise_on_failure=raise_on_failure,
         print_every=print_every,
+        parallel_mode=parallel_mode,
+        mpi_comm=mpi_comm,
     )
     return AdaptiveTransient(
         total_duration,
@@ -1503,6 +1650,8 @@ def analyze_arc_length(
     verbose: Optional[bool] = None,
     raise_on_failure: Optional[bool] = None,
     print_every: Optional[int] = None,
+    parallel_mode: Optional[str] = None,
+    mpi_comm: Any = None,
     ops: Any = None,
     stage: int = 1,
     on_before_step: Optional[Sequence[Callable[[StepState], Any]]] = None,
@@ -1518,6 +1667,8 @@ def analyze_arc_length(
         verbose=verbose,
         raise_on_failure=raise_on_failure,
         print_every=print_every,
+        parallel_mode=parallel_mode,
+        mpi_comm=mpi_comm,
     )
     return AdaptiveArcLength(
         total_steps,
