@@ -153,7 +153,7 @@ jobs:
         $env:PYTHONPATH = "./build/Release/"
         $dll = python -c "import sys; print(f'python{sys.version_info[0]}{sys.version_info[1]}.dll')"
         $deps = dumpbin /dependents ./build/Release/opensees.pyd
-        if (-not ($deps | Select-String -SimpleMatch $dll)) { throw "opensees.pyd nije povezan s $dll" }
+        if (-not ($deps | Select-String -SimpleMatch "python3.dll") -and -not ($deps | Select-String -SimpleMatch $dll)) { throw "opensees.pyd nije povezan ni s python3.dll (abi3) ni s $dll" }
         python -c "import sys, opensees; print(sys.version); print(opensees.__file__)"
         if ($LASTEXITCODE -ne 0) { throw "Uvoz modula opensees nije uspio" }
         python ./EXAMPLES/ExamplePython/example_variable_analysis.py
