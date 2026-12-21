@@ -333,6 +333,11 @@
 #define MAT_TAG_GNG 7001
 #define MAT_TAG_Ratchet 7002
 
+// Xara Group 2 uniaxial materials
+#define MAT_TAG_DegradingUniaxialWrapper 240
+#define MAT_TAG_BoucWenMG                241
+#define MAT_TAG_CreepMaterial            242
+
 #define SEC_TAG_Elastic2d                        3
 #define SEC_TAG_Elastic3d                        4
 #define SEC_TAG_Generic1d	                 5
@@ -580,6 +585,10 @@
 #define ND_TAG_ASDPlasticMaterial3D 10000 // For ASDPlasticity-class material
 
 #define ND_TAG_FAM_CS 40801 // Shaohui Zhang, Xiaodong Ji - Tsinghua University
+
+// Xara Group 2 nD materials
+#define ND_TAG_FariaPlasticDamage3d      115
+#define ND_TAG_MultiSurfCrack2D          116
 
 
 #define FIBER_TAG_Uniaxial2d	1
@@ -928,6 +937,7 @@
 #define ELE_TAG_PrismFrame3d               281
 #define ELE_TAG_ForceFrame3d               282
 #define ELE_TAG_ShearFrame3d               283
+#define ELE_TAG_LeadRubberY                284
 
 #define FRN_TAG_Coulomb            1
 #define FRN_TAG_VelDependent       2

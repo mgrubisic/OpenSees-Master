@@ -177,4 +177,6 @@ add_subdirectory(UANDESmaterials)
 add_subdirectory(OrthotropicRotatingAngleConcreteT2DMaterial01)
 add_subdirectory(SmearedSteelDoubleLayerT2DMaterial01)
 add_subdirectory(ASDPlasticMaterial3D)
+add_subdirectory(damage)
+add_subdirectory(MultiSurfCrack2d)
 

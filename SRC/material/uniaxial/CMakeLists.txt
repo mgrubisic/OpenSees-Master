@@ -200,6 +200,7 @@ target_sources(OPS_Material
       APDVFD.cpp
       TriMatrix.cpp
       DuctileFracture.cpp
+      CreepMaterial.cpp
        
 
     PUBLIC
@@ -235,6 +236,7 @@ target_sources(OPS_Material
       ConcreteZBH_smoothed.h
       ConfinedConcrete01.h
       ContinuumUniaxial.h
+      CreepMaterial.h
       CreepShrinkageACI209.h
       CubicSpline.h
       DamperMaterial.h
@@ -377,6 +379,8 @@ add_subdirectory(limitState)
 add_subdirectory(PY)
 add_subdirectory(snap)
 add_subdirectory(fedeas)
+add_subdirectory(fedeas/damage)
+add_subdirectory(BoucWenMG)
 add_subdirectory(drain)
 
 

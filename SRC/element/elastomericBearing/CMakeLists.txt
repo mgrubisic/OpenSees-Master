@@ -16,6 +16,7 @@ target_sources(OPS_Element
         ElastomericX.cpp
         HDR.cpp
         LeadRubberX.cpp
+        LeadRubberY.cpp
         #TclElastomericBearingBoucWenCommand.cpp
         #TclElastomericBearingPlasticityCommand.cpp
         #TclElastomericBearingUFRPCommand.cpp
@@ -29,6 +30,7 @@ target_sources(OPS_Element
         ElastomericX.h
         HDR.h
         LeadRubberX.h
+        LeadRubberY.h
 )
 target_include_directories(OPS_Element PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 

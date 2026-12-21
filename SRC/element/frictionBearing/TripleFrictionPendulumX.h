@@ -86,7 +86,7 @@ public:
     ~TripleFrictionPendulumX();
 
     // method to get class type
-    const char* getClassType() const { return "TripleFrictionPendulumX"; };
+    const char* getClassType() const { return "TripleFrictionPendulumX"; }
 
     // public methods to obtain information about dof & connectivity
     int getNumExternalNodes() const;
@@ -113,13 +113,11 @@ public:
     // public methods for output
     int sendSelf(int commitTag, Channel& theChannel);
     int recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& theBroker);
-    int displaySelf(Renderer& theViewer, int displayMode, float fact, const char** modes, int numMode);
+
     void Print(OPS_Stream& s, int flag = 0);
 
     Response* setResponse(const char** argv, int argc, OPS_Stream& s);
     int getResponse(int responseID, Information& eleInformation);
-
-protected:
 
 private:
     // private member functions - only available to objects of the class
@@ -328,7 +326,7 @@ private:
     double Dx, Dy, Dz;
     bool Conv;
 
-    // private attributes - a copy for each object of the class
+    // private attributes
     ID  externalNodes;  // contains the id's of end nodes
     Matrix trans;       // hold the transformation matrix, could use a Vector
                         // if ever bother to change the Vector interface for

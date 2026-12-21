@@ -8,6 +8,7 @@ target_sources(OPS_Material
     PUBLIC
       AllYieldFunctions.h
       VonMises_YF.h
+      RoundedMohrCoulomb_YF.h
 )
 
 target_include_directories(OPS_Material PUBLIC ${CMAKE_CURRENT_LIST_DIR})

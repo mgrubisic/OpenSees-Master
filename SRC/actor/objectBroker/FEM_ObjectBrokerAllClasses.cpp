@@ -63,6 +63,9 @@
 #include "BWBN.h"
 #include "BoucWenOriginal.h"
 #include "BoucWenInfill.h"
+#include "fedeas/damage/DegradingUniaxialWrapper.h"
+#include "BoucWenMG/BoucWenMG.h"
+#include "CreepMaterial.h"
 #include "SPSW02.h"			//SAJalali
 #include "ElasticMaterial.h"
 #include "ElasticMaterialThermal.h"
@@ -318,6 +321,8 @@
 #include "InitStrainNDMaterial.h"
 #include "MinMaxNDMaterial.h"
 #include "ASDConcrete3DMaterial.h"
+#include "damage/FariaPlasticDamage3d.h"
+#include "MultiSurfCrack2d/MultiSurfCrack2D.h"
 #include "PlasticDamageConcrete3d.h"
 #include "PlasticDamageConcretePlaneStress.h"
 #include "ConcreteS.h"
@@ -502,6 +507,7 @@
 #include "elastomericBearing/ElastomericX.h"
 #include "elastomericBearing/HDR.h"
 #include "elastomericBearing/LeadRubberX.h"
+#include "elastomericBearing/LeadRubberY.h"
 
 #include "frictionBearing/FlatSliderSimple2d.h"
 #include "frictionBearing/FlatSliderSimple3d.h"
@@ -1258,6 +1264,9 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
       
     case ELE_TAG_LeadRubberX:
       return new LeadRubberX();
+
+    case ELE_TAG_LeadRubberY:
+      return new LeadRubberY();
       
     case ELE_TAG_FlatSliderSimple2d:
       return new FlatSliderSimple2d();
@@ -1785,6 +1794,15 @@ FEM_ObjectBrokerAllClasses::getNewUniaxialMaterial(int classTag)
 		return new BWBN();		
 	case MAT_TAG_BoucWenInfill:
 		return new BoucWenInfill();		
+
+	case MAT_TAG_DegradingUniaxialWrapper:
+		return new DegradingUniaxialWrapper();
+
+	case MAT_TAG_BoucWenMG:
+		return new BoucWenMG();
+
+	case MAT_TAG_CreepMaterial:
+		return new CreepMaterial();
 	case MAT_TAG_ElasticMaterial:
 	     return new ElasticMaterial();
 	case MAT_TAG_ElasticMaterialThermal:
@@ -2525,6 +2543,12 @@ FEM_ObjectBrokerAllClasses::getNewNDMaterial(int classTag)
 
   case ND_TAG_ASDConcrete3DMaterial:
       return new ASDConcrete3DMaterial();
+
+  case ND_TAG_FariaPlasticDamage3d:
+      return new FariaPlasticDamage3d();
+
+  case ND_TAG_MultiSurfCrack2D:
+      return new MultiSurfCrack2D();
 
   case ND_TAG_PlasticDamageConcrete3d:
       return new PlasticDamageConcrete3d();

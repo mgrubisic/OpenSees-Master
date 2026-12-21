@@ -28,9 +28,13 @@
 #define RoundedMohrCoulomb_YF_H
 
 #include "../YieldFunctionBase.h"
-#include "cmath"
+#include <cmath>
 #include <iostream>
 #include "../AllASDModelParameterTypes.h"
+
+#ifndef M_SQRT2
+#define M_SQRT2 1.41421356237309504880
+#endif
 
 
 template<class EtaHardeningType>
@@ -134,6 +138,20 @@ public:
     }
 
   
+    CHECK_APEX_REGION
+    {
+        double p  = -sigma.meanStress();
+        double pc = GET_PARAMETER_VALUE(RMC_pc);
+        return (p < -pc);
+    }
+
+    APEX_STRESS
+    {
+        double pc = GET_PARAMETER_VALUE(RMC_pc);
+        vv_out = VoigtVector(pc, pc, pc, 0.0, 0.0, 0.0);
+        return vv_out;
+    }
+
     using internal_variables_t = std::tuple<EtaHardeningType>;
 
     using parameters_t = std::tuple<RMC_m,RMC_qa,RMC_pc,RMC_e>;
