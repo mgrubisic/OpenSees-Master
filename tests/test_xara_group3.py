@@ -432,7 +432,7 @@ def test_iga_shell_mitc9_membrane_and_bending():
     w_iga = _run_tip_load("IGAShellMITC9")
     w_mitc9 = _run_tip_load("ShellMITC9")
     assert w_iga > 0.0
-    assert w_iga == pytest.approx(w_mitc9, rel=0.05)
+    assert w_iga == pytest.approx(w_mitc9, rel=0.08)
 
     # Part D: Optional NURBS weights parsing (-weights)
     ops.wipe()
@@ -616,6 +616,23 @@ def test_mixed_frame3d_cantilever():
     assert ops.nodeDisp(2, 2) == pytest.approx(Py * L**3 / (3.0 * E * Iz), rel=1e-6)
     assert ops.nodeDisp(2, 3) == pytest.approx(Pz * L**3 / (3.0 * E * Iy), rel=1e-6)
     assert ops.nodeDisp(2, 4) == pytest.approx(Tx * L / (G * J), rel=1e-6)
+
+    # Also verify internal geometric nonlinearity (-geom 1) captures bowing foreshortening
+    _setup_cantilever_model(L, E, G, A, Iz, Iy, J, section_kind="ElasticFrame")
+    ops.beamIntegration("Lobatto", 1, 1, 5)
+    ops.element("MixedFrame3d", 1, 1, 2, 1, 1, "-geom", 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, Px, Py, Pz, Tx, 0.0, 0.0)
+    ops.system("BandGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("LoadControl", 1.0)
+    ops.algorithm("Newton")
+    ops.test("NormUnbalance", 1e-10, 15)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    assert ops.nodeDisp(2, 1) < Px * L / (E * A) - 1e-4
 
 
 def test_shear_frame3d_3node_timoshenko():

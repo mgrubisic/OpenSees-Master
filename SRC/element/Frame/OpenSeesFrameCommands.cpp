@@ -492,7 +492,7 @@ void *OPS_MixedFrame3d()
 
   double mass = 0.0;
   int damp_flag = 0;
-  int geom_flag = 1;
+  int geom_nonlinear = 1; // 1 = internal geometric nonlinearity (default), 0 = linear
 
   int one = 1;
   while (OPS_GetNumRemainingInputArgs() > 0) {
@@ -503,11 +503,13 @@ void *OPS_MixedFrame3d()
       if (OPS_GetDoubleInput(&one, &mass) < 0) return nullptr;
     } else if (opt == "-doRayleigh" || opt == "-rayleigh") {
       if (OPS_GetIntInput(&one, &damp_flag) < 0) return nullptr;
-    } else if (opt == "-geom" || opt == "-geomLinear") {
+    } else if (opt == "-geom" || opt == "-geomLinear" || opt == "-geomNonlinear") {
       if (opt == "-geomLinear") {
-        geom_flag = 0;
+        geom_nonlinear = 0;
+      } else if (opt == "-geomNonlinear") {
+        geom_nonlinear = 1;
       } else {
-        if (OPS_GetIntInput(&one, &geom_flag) < 0) return nullptr;
+        if (OPS_GetIntInput(&one, &geom_nonlinear) < 0) return nullptr;
       }
     } else {
       opserr << "WARNING MixedFrame3d: unknown option " << opt.c_str() << "\n";
@@ -547,6 +549,8 @@ void *OPS_MixedFrame3d()
     secPtrs.push_back(fs);
   }
 
+  // MixedFrame3d::Geometry::Linear == 1 (linear), 0 = geometrically nonlinear
+  const int geom_flag = (geom_nonlinear == 0) ? 1 : 0;
   return new MixedFrame3d(tag, nodes, numSections, secPtrs.data(), *bi, *theTransf,
                           mass, damp_flag, geom_flag);
 }
