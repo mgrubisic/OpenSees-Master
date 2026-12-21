@@ -451,11 +451,11 @@ LinearFrameTransf<nn,ndf>::push(VectorND<nn*ndf>&p, int op)
     }
     const Vector3D ixm = iv.cross(m);
 
-    // 1.2) Adjust shear/torsion
-    for (int i=0; i<nn; i++) {
-      pa.assemble(i*ndf,  ixm,  (i? 1.0:-1.0)/L);
-      pa[i*ndf+3] += m[0]*(i? -1.0:1.0)*0.5;
-    }
+    // 1.2) Adjust shear/torsion at endpoints (0 and nn-1)
+    pa.assemble(0,          ixm, -1.0/L);
+    pa.assemble((nn-1)*ndf, ixm,  1.0/L);
+    pa[3]            -= m[0]*0.5;
+    pa[(nn-1)*ndf+3] += m[0]*0.5;
   }
 
   // 2.2) and 1) Rotate and do joint offsets
@@ -488,19 +488,20 @@ LinearFrameTransf<nn,ndf>::push(MatrixND<nn*ndf,nn*ndf>&kb,
   A.addDiagonal(1.0);
 
   {
-    MatrixND<3,ndf> Gb{};
-    Gb.template insert<0, 3>(ioi*RT, 0.5);
     for (int a = 0; a < nn; ++a) {
       A.insert(RT, a*ndf,     a*ndf,     1.0);
       A.insert(RT, a*ndf + 3, a*ndf + 3, 1.0);
       for (int b = 0; b < nn; ++b) {
-        if (b == 0)
+        MatrixND<3,ndf> Gb{};
+        if (b == 0) {
           Gb.insert(ixRT, 0, 0, -1.0/L);
-        else if (b == nn - 1)
+          if (op & Transform::Adjoint)
+            Gb.template insert<0, 3>(ioi*RT, 0.5);
+        }
+        else if (b == nn - 1) {
           Gb.insert(ixRT, 0, 0,  1.0/L);
-        else {
-          Matrix3D Z{};
-          Gb.insert(Z, 0, 0, 0.0);
+          if (op & Transform::Adjoint)
+            Gb.template insert<0, 3>(ioi*RT, 0.5);
         }
 
         A.assemble(ix*Gb, a*ndf,     b*ndf,  double(a)/double(nn-1)*L);

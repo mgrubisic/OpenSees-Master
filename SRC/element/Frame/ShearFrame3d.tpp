@@ -252,6 +252,9 @@ template<std::size_t nen, int nwm>
 int
 ShearFrame3d<nen,nwm>::revertToLastCommit()
 {
+  if (transform->revertToLastCommit() != 0)
+    return -2;
+
   pres = past;
 
   for (GaussPoint& point : pres) {
@@ -270,33 +273,28 @@ ShearFrame3d<nen,nwm>::update()
 {
   constexpr static Vector3D D {1, 0, 0};
   auto& theNodes = this->FiniteElement<nen,3,ndf>::theNodes;
-  const bool Linear = true;
 
   //
-  // Collect nodal parameters
+  // Collect nodal parameters in the local transform frame
   //
   if (transform->update() != 0) {
     opserr << " -- Error updating coordinate transformation\n";
     return -1;
   }
-  Vector3D dtheta_i[nen]{};
-  for (unsigned i=0; i < nen; i++) {
-    dtheta_i[i] = transform->getNodeRotationUpdateLogarithm(i);
-  }
-
-  // Form displaced node locations xyz
+  Vector3D theta_i[nen]{};
   VectorND<ndm> xyz[nen];
   std::array<std::array<double,nwm>,nen> uwarp{};
 
   for (unsigned i=0; i < nen; i++) {
     const Vector& ui = theNodes[i]->getTrialDisp();
-    xyz[i] = transform->getNodeLocation(i);
+    xyz[i]     = transform->getNodeLocation(i);
+    theta_i[i] = transform->getNodeRotationLogarithm(i);
     for (int j=0; j<nwm; j++)
       uwarp[i][j] = ui[6+j];
   }
 
   //
-  // Gauss loop
+  // Gauss loop (local-frame Timoshenko shear-deformable kinematics)
   //
   p.zero();
   K.zero();
@@ -312,9 +310,9 @@ ShearFrame3d<nen,nwm>::update()
       for (int l=0; l<3; l++)
         dx[l]     += pres[i].shape[1][j]*xyz[j][l];
       for (int l=0; l<3; l++)
-        theta[l]  += pres[i].shape[0][j]*dtheta_i[j][l];
+        theta[l]  += pres[i].shape[0][j]*theta_i[j][l];
       for (int l=0; l<3; l++)
-        dtheta[l] += pres[i].shape[1][j]*dtheta_i[j][l];
+        dtheta[l] += pres[i].shape[1][j]*theta_i[j][l];
     }
 
     std::array<double,nwm> warp{};
@@ -327,29 +325,13 @@ ShearFrame3d<nen,nwm>::update()
       }
     }
 
-    //
-    //
-    Matrix3D R;
-    if (Linear) {
-      R = pres[i].rotation;
-      // R = dR + (pres[i].rotation - Eye3);
-      pres[i].curvature += dtheta;
-    }
-    else {
-      Matrix3D dR = ExpSO3(theta);
-      R = dR*pres[i].rotation;
-
-      pres[i].rotation = R;
-
-      Vector3D omega = dR*pres[i].curvature;
-
-      // TODO: choose 'R/L'
-  //  pres[i].curvature = omega + TanSO3(theta, 'R')*dtheta;
-      pres[i].curvature = omega + TExpSO3(theta)*dtheta;
-    }
-    const Vector3D gamma = (R^dx) - D;
-    const Vector3D kappa = R^pres[i].curvature;
-  
+    // Local Timoshenko strains:
+    //   gamma = dx - D + D x theta = [ux', uy' - tz, uz' + ty]^T
+    //   kappa = dtheta             = [tx', ty', tz']^T
+    pres[i].rotation  = Eye3;
+    pres[i].curvature = dtheta;
+    const Vector3D gamma = (dx - D) + D.cross(theta);
+    const Vector3D kappa = dtheta;
 
     VectorND<nsr> e {
       gamma[0], gamma[1], gamma[2],
@@ -368,28 +350,11 @@ ShearFrame3d<nen,nwm>::update()
     const VectorND<nsr> s = section.getResultant<nsr,scheme>();
     const MatrixND<nsr,nsr> Ks = section.getTangent<nsr,scheme>(State::Pres);
 
-
-    //
-    // A = diag(R, R);
-    //
-    MatrixND<nsr,nsr> A{};
-    for (int j=0; j<3; j++) {
-      for (int k=0; k<3; k++) {
-        A(j,k) = R(j,k);
-        A(j+3,k+3) = R(j,k);
-      }
-    }
-    for (int j=0; j<2*nwm; j++)
-      A(6+j,6+j) = 1.0;
-
-
     MatrixND<nsr,ndf> B[nen];
     for (unsigned j=0; j<nen; j++) {
-      MatrixND<nsr,ndf> Bj{};
-      Shear_B_nat<nen,nwm>(Bj,  pres[i].shape, R*D, j);
-      B[j] = A^Bj;
+      Shear_B_nat<nen,nwm>(B[j], pres[i].shape, D, j);
 
-      // p += B s w
+      // p += B^T s w
       VectorND<ndf> pj = B[j]^s;
       for (int l=0; l<ndf; l++)
         p[j*ndf+l] += pres[i].weight * pj[l];
@@ -408,17 +373,12 @@ ShearFrame3d<nen,nwm>::update()
         }
       }
     }
-
-    // Geometric Tangent
-    // MatrixND<ndf,ndf> G{};
-    // for (unsigned j=0; j<nen; j++) {
-    //   for (unsigned k=0; k<nen; k++) {
-    //     G.zero();
-    //     Shear_G_matrix<nen,nwm>(G, A*s, dx, pres[i].shape, j, k);
-    //     K.assemble(G, ndf*j, ndf*k, pres[i].weight);
-    //   }
-    // }
   } // Main Gauss loop
+
+  // Push local force and tangent to global coordinates via coordinate transformation
+  const VectorND<nen*ndf> p_loc = p;
+  transform->push(K, p_loc, Transform::Total);
+  transform->push(p, Transform::Total);
 
   for (FrameLoad* load : frame_loads) {
     for (auto [xp, wp] : load->quadrature()) {
@@ -477,8 +437,29 @@ template<std::size_t nen, int nwm>
 const Matrix &
 ShearFrame3d<nen,nwm>::getInitialStiff()
 {
+  constexpr static Vector3D D {1, 0, 0};
   static MatrixND<ndf*nen,ndf*nen> Ki{};
   static Matrix wrapper(Ki.data(), nen*ndf, nen*ndf);
+  Ki.zero();
+
+  for (int i=0; i<nip; i++) {
+    const MatrixND<nsr,nsr> Ks = pres[i].material->template getTangent<nsr,scheme>(State::Init);
+    MatrixND<nsr,ndf> B[nen];
+    for (unsigned j=0; j<nen; j++)
+      Shear_B_nat<nen,nwm>(B[j], pres[i].shape, D, j);
+
+    MatrixND<ndf,ndf> Kjk{};
+    for (unsigned j=0; j<nen; j++) {
+      for (unsigned k=0; k<nen; k++) {
+        Kjk.addMatrixTripleProduct(0.0, B[j], Ks, B[k], pres[i].weight);
+        for (int ii=0; ii<ndf; ii++)
+          for (int jj=0; jj<ndf; jj++)
+            Ki(j*ndf+ii, k*ndf+jj) += Kjk(ii,jj);
+      }
+    }
+  }
+  const VectorND<nen*ndf> p0{};
+  transform->push(Ki, p0, Transform::Total | Transform::Initial);
   return wrapper;
 }
 

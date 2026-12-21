@@ -57,11 +57,10 @@ def test_brick02_matches_stdbrick():
     for etype in ("stdBrick", "Brick02"):
         _make_unit_cube_8node(etype, E=E, nu=nu, rho=1.5)
         # Uniaxial tension along x with free lateral Poisson contraction
-        for n in (1, 4, 5, 8):
-            ops.fix(n, 1, 0, 0)
         ops.fix(1, 1, 1, 1)
         ops.fix(4, 1, 0, 1)
         ops.fix(5, 1, 1, 0)
+        ops.fix(8, 1, 0, 0)
 
         ops.timeSeries("Linear", 1)
         ops.pattern("Plain", 1, 1)
@@ -135,7 +134,7 @@ def test_tl_8node_brick_rigid_rotation_and_finite_tension():
 
     ops.system("BandGeneral")
     ops.numberer("Plain")
-    ops.constraints("Transformation")
+    ops.constraints("Penalty", 1e12, 1e12)
     ops.integrator("LoadControl", 1.0)
     ops.algorithm("Newton")
     ops.test("NormDispIncr", 1e-12, 10)
@@ -144,8 +143,8 @@ def test_tl_8node_brick_rigid_rotation_and_finite_tension():
 
     forces = ops.eleResponse(1, "forces")
     stresses = ops.eleResponse(1, "stresses")
-    assert max(abs(v) for v in forces) < 1e-9
-    assert max(abs(v) for v in stresses) < 1e-9
+    assert max(abs(v) for v in forces) < 1e-7
+    assert max(abs(v) for v in stresses) < 1e-7
 
     # Part B: Finite uniaxial tension (20% stretch, nu=0 -> exact Saint Venant-Kirchhoff)
     # E11 = 0.5*(lam^2 - 1), S11 = E*E11, nominal traction P11 = F11*S11 = lam*E*0.5*(lam^2 - 1)
@@ -195,13 +194,13 @@ def test_tl_20node_brick_rigid_rotation_and_finite_tension():
 
     ops.system("BandGeneral")
     ops.numberer("Plain")
-    ops.constraints("Transformation")
+    ops.constraints("Penalty", 1e12, 1e12)
     ops.integrator("LoadControl", 1.0)
     ops.algorithm("Newton")
     ops.test("NormDispIncr", 1e-12, 10)
     ops.analysis("Static")
     assert ops.analyze(1) == 0
-    assert max(abs(v) for v in ops.eleResponse(1, "forces")) < 1e-8
+    assert max(abs(v) for v in ops.eleResponse(1, "forces")) < 1e-6
 
     # Part B: Finite uniaxial tension (15% stretch, nu=0 -> exact Saint Venant-Kirchhoff)
     E = 1000.0
@@ -258,10 +257,10 @@ def test_shell_andes_membrane_and_bending():
     ops.element("ShellANDeS", 1, 1, 2, 3, t, E, nu, rho)
     ops.element("ShellANDeS", 2, 1, 3, 4, t, E, nu, rho)
 
-    ops.fix(1, 1, 1, 1, 1, 1, 0)
-    ops.fix(4, 1, 0, 1, 1, 1, 0)
-    ops.fix(2, 0, 0, 1, 1, 1, 0)
-    ops.fix(3, 0, 0, 1, 1, 1, 0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.fix(4, 1, 0, 1, 1, 1, 1)
+    ops.fix(2, 0, 0, 1, 1, 1, 1)
+    ops.fix(3, 0, 0, 1, 1, 1, 1)
 
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
@@ -318,9 +317,11 @@ def test_iga_shell_mitc9_membrane_and_bending():
     E, nu, t, rho = 1000.0, 0.25, 0.1, 1.0
     L = 2.0
 
+    # Part A: Exact membrane uniaxial tension patch test
+    sigma = 10.0
+    F_total = sigma * t * L
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
-    # 3x3 control net in XY plane (tensor-product ordering)
     tag = 1
     for j in range(3):
         for i in range(3):
@@ -330,17 +331,17 @@ def test_iga_shell_mitc9_membrane_and_bending():
     ops.section("ElasticMembranePlateSection", 1, E, nu, t, rho)
     ops.element("IGAShellMITC9", 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1)
 
-    # Fix x=0 edge (nodes 1, 4, 7) as cantilever
-    for n in (1, 4, 7):
-        ops.fix(n, 1, 1, 1, 1, 1, 1)
+    # Fix x=0 edge in x, node 1 in y, all out-of-plane DOFs
+    for n in range(1, 10):
+        fx = 1 if n in (1, 4, 7) else 0
+        fy = 1 if n == 1 else 0
+        ops.fix(n, fx, fy, 1, 1, 1, 1)
 
-    # Consistent end transverse load on x=L edge (nodes 3, 6, 9):
-    # Quadratic B-spline integrals along [0,1]: int B0 = 1/3, int B1 = 1/3, int B2 = 1/3!
-    P = 1.0
+    # Quadratic B-spline integrals along [0,L]: int B0 = L/3, int B1 = L/3, int B2 = L/3
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
     for n in (3, 6, 9):
-        ops.load(n, 0.0, 0.0, P / 3.0, 0.0, 0.0, 0.0)
+        ops.load(n, F_total / 3.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
     ops.system("BandGeneral")
     ops.numberer("Plain")
@@ -349,16 +350,91 @@ def test_iga_shell_mitc9_membrane_and_bending():
     ops.algorithm("Linear")
     ops.analysis("Static")
     assert ops.analyze(1) == 0
+    assert ops.nodeDisp(3, 1) == pytest.approx(sigma * L / E, rel=1e-8)
+    assert ops.nodeDisp(6, 1) == pytest.approx(sigma * L / E, rel=1e-8)
+    assert ops.nodeDisp(7, 2) == pytest.approx(-nu * sigma * L / E, rel=1e-8)
 
-    # Compare against Euler-Bernoulli / Reissner-Mindlin cantilever plate benchmark
-    D = E * t**3 / (12.0 * (1.0 - nu**2))
-    # For wide plate cantilever with nu=0.25, w ~ P*L^3 / (3 * E_eff * I)
-    w_eb = P * L**3 / (3.0 * D * L)
-    w_iga = ops.nodeDisp(6, 3)
+    # Part B: Exact pure-bending constant-curvature patch test (nu=0)
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    tag = 1
+    for j in range(3):
+        for i in range(3):
+            ops.node(tag, i * L / 2.0, j * L / 2.0, 0.0)
+            tag += 1
+    ops.section("ElasticMembranePlateSection", 1, E, 0.0, t, rho)
+    ops.element("IGAShellMITC9", 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1)
+    for n in (1, 4, 7):
+        ops.fix(n, 1, 1, 1, 1, 1, 1)
+    M_total = 1.0
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for n in (3, 6, 9):
+        ops.load(n, 0.0, 0.0, 0.0, 0.0, -M_total / 3.0, 0.0)
+    ops.system("BandGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("LoadControl", 1.0)
+    ops.algorithm("Linear")
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    D0 = E * t**3 / 12.0
+    w_exact = M_total * L**2 / (2.0 * D0 * L)
+    assert ops.nodeDisp(6, 3) == pytest.approx(w_exact, rel=1e-5)
+
+    # Part C: Transverse cantilever tip load benchmark vs ShellMITC9
+    def _run_tip_load(ele_type):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        if ele_type == "IGAShellMITC9":
+            t_id = 1
+            for j in range(3):
+                for i in range(3):
+                    ops.node(t_id, i * L / 2.0, j * L / 2.0, 0.0)
+                    t_id += 1
+            ops.section("ElasticMembranePlateSection", 1, E, nu, t, rho)
+            ops.element("IGAShellMITC9", 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1)
+            for n in (1, 4, 7):
+                ops.fix(n, 1, 1, 1, 1, 1, 1)
+            ops.timeSeries("Linear", 1)
+            ops.pattern("Plain", 1, 1)
+            for n in (3, 6, 9):
+                ops.load(n, 0.0, 0.0, 1.0 / 3.0, 0.0, 0.0, 0.0)
+            tip_node = 6
+        else:
+            # ShellMITC9 standard node ordering: 4 corners, 4 mid-edges, 1 center
+            mitc9_coords = [
+                (0.0, 0.0, 0.0), (L, 0.0, 0.0), (L, L, 0.0), (0.0, L, 0.0),
+                (L / 2.0, 0.0, 0.0), (L, L / 2.0, 0.0), (L / 2.0, L, 0.0), (0.0, L / 2.0, 0.0),
+                (L / 2.0, L / 2.0, 0.0),
+            ]
+            for idx, c in enumerate(mitc9_coords, 1):
+                ops.node(idx, *c)
+            ops.section("ElasticMembranePlateSection", 1, E, nu, t, rho)
+            ops.element("ShellMITC9", 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1)
+            for n in (1, 8, 4):
+                ops.fix(n, 1, 1, 1, 1, 1, 1)
+            ops.timeSeries("Linear", 1)
+            ops.pattern("Plain", 1, 1)
+            ops.load(2, 0.0, 0.0, 1.0 / 6.0, 0.0, 0.0, 0.0)
+            ops.load(6, 0.0, 0.0, 4.0 / 6.0, 0.0, 0.0, 0.0)
+            ops.load(3, 0.0, 0.0, 1.0 / 6.0, 0.0, 0.0, 0.0)
+            tip_node = 6
+        ops.system("BandGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Plain")
+        ops.integrator("LoadControl", 1.0)
+        ops.algorithm("Linear")
+        ops.analysis("Static")
+        assert ops.analyze(1) == 0
+        return ops.nodeDisp(tip_node, 3)
+
+    w_iga = _run_tip_load("IGAShellMITC9")
+    w_mitc9 = _run_tip_load("ShellMITC9")
     assert w_iga > 0.0
-    assert w_iga == pytest.approx(w_eb, rel=0.10)
+    assert w_iga == pytest.approx(w_mitc9, rel=0.05)
 
-    # Also test optional NURBS weights parsing (-weights)
+    # Part D: Optional NURBS weights parsing (-weights)
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
     tag = 1

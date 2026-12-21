@@ -72,6 +72,9 @@ public:
     if (this->Element::commitState() != 0)
       opserr << "ShearFrame3d::commitState () - failed in base class";
 
+    if (transform->commit() != 0)
+      return -1;
+
     past = pres;
 
     for (GaussPoint& point : pres) {

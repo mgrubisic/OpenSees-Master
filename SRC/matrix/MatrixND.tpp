@@ -237,24 +237,16 @@ MatrixND<nr,nc,T>::invert(MatrixND<nr,nc,T> &M) const
   int status = -1;
   if constexpr (nr == 2) {
     cmx_inv2(&(*this)(0,0), &M(0,0), &status);
-    return status;
+    if (status == 0)
+      return status;
   }
   if constexpr (nr == 3) {
     cmx_inv3(&(*this)(0,0), &M(0,0), &status);
-    return status;
+    if (status == 0)
+      return status;
   }
-  if constexpr (nr == 4) {
-    cmx_inv4(&(*this)(0,0), &M(0,0), &status);
-    return status;
-  }
-  if constexpr (nr == 5) {
-    cmx_inv5(&(*this)(0,0), &M(0,0), &status);
-    return status;
-  }
-  if constexpr (nr == 6) {
-    cmx_inv6(&(*this)(0,0), &M(0,0), &status);
-    return status;
-  }
+  // For nr >= 4 (and as a scale-invariant fallback), use LAPACK DGESV with
+  // partial pivoting rather than fixed absolute determinant thresholds.
 
   // Use Lapack
   MatrixND<nr, nc, T> work = *this;

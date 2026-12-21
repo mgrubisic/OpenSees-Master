@@ -269,6 +269,10 @@ IGAShellMITC9::getInitialStiff()
         computeBbend(j, shp, Bbend);
         computeBshear(j, shp, Bshear);
         assembleB(Bmembrane, Bbend, Bshear, BJ);
+        // Negate bending rows 3..5 of BJ to match OpenSees ElasticMembranePlateSection sign convention
+        for (int p = 3; p < 6; ++p)
+          for (int q = 3; q < 6; ++q)
+            BJ(p, q) *= -1.0;
         computeBdrill(j, shp, BdrillJ);
 
         BJtranD.addMatrixTransposeProduct(0.0, BJ, dd, dvol);
@@ -465,6 +469,9 @@ IGAShellMITC9::formResidAndTangent(int tang_flag)
         for (int p = 0; p < NSTRESS; ++p)
           for (int q = 0; q < NDF; ++q)
             BJ(p, q) = saveB[p][q][j];
+        for (int p = 3; p < 6; ++p)
+          for (int q = 3; q < 6; ++q)
+            BJ(p, q) *= -1.0;
         computeBdrill(j, shp, BdrillJ);
 
         const int jj = NDF * j;
