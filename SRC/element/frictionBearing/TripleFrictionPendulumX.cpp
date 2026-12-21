@@ -733,7 +733,7 @@ TripleFrictionPendulumX::update()
     }
 
     //Compute factors for pressure, temperature and velocity dependencies	
-    if (trialT > DomainTime(iCountTime - 1)) {
+    if (iCountTime == 0 || trialT > DomainTime(iCountTime - 1)) {
         //Initiate the DomainTimeVector
         if (iCountTime == 0) {
             DomainTime.resize(2000);
@@ -991,7 +991,7 @@ TripleFrictionPendulumX::update()
 
 
     //When domain time is reset
-    if (trialT < DomainTime(iCountTime - 1)) {
+    if (iCountTime > 0 && trialT < DomainTime(iCountTime - 1)) {
         iCountTime = 0;
         DomainTime(iCountTime) = trialT;
         iCountTime = iCountTime + 1;
@@ -1007,7 +1007,7 @@ TripleFrictionPendulumX::update()
     }
 
     //Factors used during iterations to reach the next time-step
-    if (fabs(trialT - DomainTime(iCountTime - 1)) < 0.00000001) {
+    if (iCountTime > 0 && fabs(trialT - DomainTime(iCountTime - 1)) < 0.00000001) {
         kpF1 = kpFTemp1(0); kTF1 = kTFTemp1(0); kvF1 = kvFTemp1(0);
         kpF2 = kpFTemp2(0); kTF2 = kTFTemp2(0); kvF2 = kvFTemp2(0);
         kpF3 = kpFTemp3(0); kTF3 = kTFTemp3(0); kvF3 = kvFTemp3(0);

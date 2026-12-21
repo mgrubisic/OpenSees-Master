@@ -4,7 +4,9 @@ Dokumentacija: https://opensees.grit.hr
 
 Uporaba:
     import openseespy.opensees as ops
+    from openseespy.units.kN_m import m, cm, mm, kN, MPa, GPa, t, s, g
 """
+from . import units
 try:  # datoteku stvara setup.py pri izradi wheela
     from ._build_info import (VERSION as __version__, BUILD_DATE as __build_date__,
                               DOCS_URL as __docs_url__)
