@@ -25,6 +25,12 @@ pip install openseespy-grit
 import openseespy
 import openseespy.opensees as ops
 from openseespy.units.kN_m import m, cm, mm, kN, MPa, GPa, t, s, g
+from openseespy.solvers import (
+    analyze_load_control,
+    analyze_displacement_control,
+    analyze_transient,
+    analyze_arc_length,
+)
 
 print(openseespy.__version__, openseespy.__build_date__)
 ops.wipe()

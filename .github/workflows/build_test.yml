@@ -181,8 +181,8 @@ jobs:
         & $py -m pip install $whl
         if ($LASTEXITCODE -ne 0) { throw "Instalacija wheela nije uspjela" }
         Set-Location $env:RUNNER_TEMP
-        & $py -c "import openseespy, openseespy.opensees as ops; from openseespy.units.kN_m import m, kN, MPa, GPa, t, g; assert abs(MPa - 1000.0) < 1e-12; print(openseespy.__version__, openseespy.__build_date__, ops.__file__, g); ops.wipe()"
-        if ($LASTEXITCODE -ne 0) { throw "Uvoz openseespy.opensees / openseespy.units iz wheela nije uspio" }
+        & $py -c "import openseespy, openseespy.opensees as ops; from openseespy.units.kN_m import m, kN, MPa, GPa, t, g; from openseespy.solvers import analyze_load_control, analyze_displacement_control, analyze_transient, analyze_arc_length; assert abs(MPa - 1000.0) < 1e-12; print(openseespy.__version__, openseespy.__build_date__, ops.__file__, g); ops.wipe()"
+        if ($LASTEXITCODE -ne 0) { throw "Uvoz openseespy.opensees / units / solvers iz wheela nije uspio" }
         $env:PYTHONPATH = (& $py -c "import os, openseespy; print(os.path.dirname(openseespy.__file__))")
         & $py $example
         if ($LASTEXITCODE -ne 0) { throw "Primjer s modulom iz wheela nije uspio" }
@@ -292,7 +292,7 @@ jobs:
         /tmp/wheeltest/bin/pip install wheelhouse/*.whl
         example="$PWD/EXAMPLES/ExamplePython/example_variable_analysis.py"
         cd /tmp
-        /tmp/wheeltest/bin/python -c "import openseespy, openseespy.opensees as ops; from openseespy.units.kN_m import m, kN, MPa, GPa, t, g; assert abs(MPa - 1000.0) < 1e-12; print(openseespy.__version__, openseespy.__build_date__, ops.__file__, g); ops.wipe()"
+        /tmp/wheeltest/bin/python -c "import openseespy, openseespy.opensees as ops; from openseespy.units.kN_m import m, kN, MPa, GPa, t, g; from openseespy.solvers import analyze_load_control, analyze_displacement_control, analyze_transient, analyze_arc_length; assert abs(MPa - 1000.0) < 1e-12; print(openseespy.__version__, openseespy.__build_date__, ops.__file__, g); ops.wipe()"
         PYTHONPATH="$(/tmp/wheeltest/bin/python -c 'import os, openseespy; print(os.path.dirname(openseespy.__file__))')" \
           /tmp/wheeltest/bin/python "$example"
 
