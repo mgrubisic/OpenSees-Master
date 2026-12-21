@@ -234,7 +234,7 @@ def test_faria_plastic_damage_3d_elastic_tension_and_compression():
     ops.constraints("Transformation")
     ops.integrator("LoadControl", 0.05)
     ops.algorithm("Newton")
-    ops.test("NormUnbalance", 1e-8, 30)
+    ops.test("NormDispIncr", 1e-10, 30)
     ops.analysis("Static")
     assert ops.analyze(20) == 0
 
@@ -252,10 +252,10 @@ def test_faria_plastic_damage_3d_elastic_tension_and_compression():
 
 def test_multi_surf_crack_2d_elastic_and_interlock_shear():
     ops.wipe()
-    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
     ops.node(1, 0.0, 0.0)
     ops.node(2, 0.0, 0.0)
-    ops.fix(1, 1, 1)
+    ops.fix(1, 1, 1, 1)
 
     # Elastic stiffness (MPa/mm) and crack properties
     E_n, K_s = 1000.0, 500.0
@@ -281,11 +281,11 @@ def test_multi_surf_crack_2d_elastic_and_interlock_shear():
     )
     ops.element("zeroLengthND", 1, 1, 2, 1)
 
-    # Apply small elastic shear displacement (s = 1e-4 mm) with fixed normal opening (w = 0)
-    ops.fix(2, 1, 0)
+    # Apply small elastic shear displacement (s = 1e-4 mm) with fixed normal opening & rotation
+    ops.fix(2, 1, 0, 1)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    ops.load(2, 0.0, 1.0)
+    ops.load(2, 0.0, 1.0, 0.0)
 
     ops.system("BandGeneral")
     ops.numberer("Plain")
@@ -298,15 +298,15 @@ def test_multi_surf_crack_2d_elastic_and_interlock_shear():
 
     f_el = ops.eleResponse(1, "forces")
     # Elastic shear force = K_s * Acr * s = 500 * 100 * 1e-4 = 5.0
-    assert abs(f_el[3]) == pytest.approx(K_s * Acr * 1e-4, rel=1e-4)
+    assert abs(f_el[4]) == pytest.approx(K_s * Acr * 1e-4, rel=1e-4)
 
     # Drive to larger shear slip (0.2 mm) -> aggregate interlock yielding caps shear force below elastic K_s*Acr*s
     ops.integrator("DisplacementControl", 2, 2, 0.01)
     assert ops.analyze(20) == 0
     f_pl = ops.eleResponse(1, "forces")
     s_tot = ops.nodeDisp(2, 2)
-    assert abs(f_pl[3]) > 0.0
-    assert abs(f_pl[3]) < K_s * Acr * abs(s_tot)
+    assert abs(f_pl[4]) > 0.0
+    assert abs(f_pl[4]) < K_s * Acr * abs(s_tot)
 
 
 # ---------------------------------------------------------------------------
@@ -332,7 +332,8 @@ def test_creep_material_wrapper_and_time_evolution():
     ops.uniaxialMaterial("Creep", 2, 1, 28.0, -0.0005, 35.0, 28.0, 2.35, 0.6, 10.0, 0.0)
     ops.element("truss", 1, 1, 2, A, 2)
 
-    # Instantaneous loading at t = 28 days
+    # Instantaneous loading at t = 28 days (enable time-dependent creep/shrinkage)
+    ops.setCreep(1)
     ops.setTime(28.0)
     ops.timeSeries("Constant", 1)
     ops.pattern("Plain", 1, 1)
@@ -393,14 +394,16 @@ def test_asd_plastic_material_no_tension_and_rounded_mohr_coulomb():
             ops.sp(n, 1, u_x)
         ops.system("BandGeneral")
         ops.numberer("Plain")
-        ops.constraints("Transformation")
+        ops.constraints("Penalty", 1e12, 1e12)
         ops.integrator("LoadControl", 0.2)
         ops.algorithm("Newton")
-        ops.test("NormUnbalance", 1e-8, 30)
+        ops.test("NormDispIncr", 1e-10, 30)
         ops.analysis("Static")
-        assert ops.analyze(5) == 0
-        s = ops.eleResponse(1, "stresses")
-        return s[0]
+        assert ops.analyze(1) == 0
+        s1 = ops.eleResponse(1, "stresses")[0]
+        assert ops.analyze(4) == 0
+        s5 = ops.eleResponse(1, "stresses")[0]
+        return s1, s5
 
     # Part A: NoTensionLinearIsotropic3D_EL + VonMises_YF + VonMises_PF
     def _setup_no_tension():
@@ -421,14 +424,16 @@ def test_asd_plastic_material_no_tension_and_rounded_mohr_coulomb():
             "End_Model_Parameters",
         )
 
-    sig_comp = _run_brick_uniaxial(_setup_no_tension, -1e-4)
-    sig_tens = _run_brick_uniaxial(_setup_no_tension, +1e-4)
+    sig_c1, sig_comp = _run_brick_uniaxial(_setup_no_tension, -1e-4)
+    sig_t1, sig_tens = _run_brick_uniaxial(_setup_no_tension, +1e-4)
 
     # Constrained modulus M = E*(1-nu)/((1+nu)*(1-2*nu)) = 11111.11
     M_ex = E * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu))
     assert sig_comp == pytest.approx(-M_ex * 1e-4, rel=1e-4)
-    # In tension, NoTensionLinearIsotropic3D_EL scales stiffness by 1e-5
-    assert abs(sig_tens) < 1e-2 * abs(sig_comp)
+    # Once in tension (steps 2..5, p < 0), NoTensionLinearIsotropic3D_EL scales stiffness by 1e-5
+    dsig_comp = abs(sig_comp - sig_c1)
+    dsig_tens = abs(sig_tens - sig_t1)
+    assert dsig_tens == pytest.approx(1e-5 * dsig_comp, rel=1e-3)
 
     # Part B: RoundedMohrCoulomb_YF + ConstantDilatancy_PF + LinearIsotropic3D_EL
     def _setup_rmc():
@@ -453,7 +458,7 @@ def test_asd_plastic_material_no_tension_and_rounded_mohr_coulomb():
             "End_Model_Parameters",
         )
 
-    sig_rmc_el = _run_brick_uniaxial(_setup_rmc, -1e-4)
+    _, sig_rmc_el = _run_brick_uniaxial(_setup_rmc, -1e-4)
     assert sig_rmc_el == pytest.approx(-M_ex * 1e-4, rel=1e-4)
 
 
@@ -481,12 +486,12 @@ def test_lead_rubber_y_cyclic_shear_and_axial():
     ops.fix(1, 1, 1, 1, 1, 1, 1)
     ops.fix(2, 0, 0, 0, 1, 1, 1)
 
-    # Local x along global Z (vertical), local y along global X (horizontal)
+    # Local x along global Z (axial), local y along global X (shear)
     ops.element(
         "LeadRubberY", 1, 1, 2,
         qd, alpha, Gr, Kbulk, D1, D2, ts, tr, n_layers,
-        1.0, 0.0, 0.0,   # y-vec
         0.0, 0.0, 1.0,   # x-vec (axial = Z)
+        1.0, 0.0, 0.0,   # y-vec (shear = X)
     )
 
     # Step 1: Vertical gravity load W = 1.0 MN
@@ -500,7 +505,7 @@ def test_lead_rubber_y_cyclic_shear_and_axial():
     ops.constraints("Plain")
     ops.integrator("LoadControl", 1.0)
     ops.algorithm("Newton")
-    ops.test("NormUnbalance", 1e-4, 25)
+    ops.test("NormDispIncr", 1e-10, 25)
     ops.analysis("Static")
     assert ops.analyze(1) == 0
     uz_grav = ops.nodeDisp(2, 3)
