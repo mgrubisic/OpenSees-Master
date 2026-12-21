@@ -24,6 +24,7 @@ pip install openseespy-grit
 ```python
 import openseespy
 import openseespy.opensees as ops
+from openseespy.units.kN_m import m, cm, mm, kN, MPa, GPa, t, s, g
 
 print(openseespy.__version__, openseespy.__build_date__)
 ops.wipe()
