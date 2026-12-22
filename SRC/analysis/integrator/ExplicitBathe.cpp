@@ -302,7 +302,8 @@ void computeCriticalTimestep(AnalysisModel *theModel,
     ElementIter &elements = theDomain->getElements();
     
     while ((ele = elements()) != 0) {
-        const Matrix &M = ele->getMass();
+        // copy: an element may return its mass and stiffness in the same matrix
+        const Matrix M = ele->getMass();
         const Matrix &K = ele->getInitialStiff();
 
         int n = M.noRows();
@@ -328,7 +329,7 @@ void computeCriticalTimestep(AnalysisModel *theModel,
         for (int i = 0; i < n; ++i) {
             for (int j = 0; j < n; ++j) {
                 K_data[j * n + i] = K(i, j);
-                M_data[j * n + i] = Mlumped(i, i == j ? i : 0);
+                M_data[j * n + i] = (i == j) ? Mlumped(i, i) : 0.0;
             }
         }
 
@@ -455,10 +456,15 @@ int ExplicitBathe::newStep(double _deltaT) {
                << " @ element #" << undamped_critical_element_tag << "\n";
         opserr << "  DAMPED:   dt_crit = " << damped_minimum_critical_timestep 
                << " @ element #" << damped_critical_element_tag << "\n";
+
+        if (std::isinf(damped_minimum_critical_timestep)) {
+            opserr << "WARNING: ExplicitBathe - no element has both mass and stiffness, "
+                   << "so the critical timestep is unknown (nodal masses are not considered)\n";
+        }
     }
 
     // Report timestep stability factor
-    if (compute_critical_timestep > 0) {
+    if (compute_critical_timestep > 0 && !std::isinf(damped_minimum_critical_timestep)) {
         double dT_factor = deltaT / damped_minimum_critical_timestep;
         opserr << "ExplicitBathe::newStep() - dt = " << deltaT 
                << ", dt_crit = " << damped_minimum_critical_timestep 
