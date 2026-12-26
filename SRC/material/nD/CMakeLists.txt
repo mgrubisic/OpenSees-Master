@@ -62,6 +62,7 @@ target_sources(OPS_Material
     IncrementalElasticIsotropicThreeDimensional.cpp
     ConcreteMcftNonLinear5.cpp
     ConcreteMcftNonLinear7.cpp
+    MCFTBeamFiber2d.cpp
     CapPlasticity.cpp
     ConcreteS.cpp
     SimplifiedJ2.cpp
@@ -140,6 +141,8 @@ target_sources(OPS_Material
     IncrementalElasticIsotropicThreeDimensional.h
     ConcreteMcftNonLinear5.h
     ConcreteMcftNonLinear7.h
+    MCFTBeamFiber2d.h
+    MCFTPlaneStressCore.h
     CapPlasticity.h
     ConcreteS.h
     SimplifiedJ2.h

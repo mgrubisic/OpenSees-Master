@@ -66,6 +66,7 @@ extern  void *OPS_BeamFiberMaterial2d(void);
 extern  void *OPS_BeamFiberMaterial2dPS(void);
 extern  void *OPS_ConcreteMcftNonlinear5(void);
 extern  void *OPS_ConcreteMcftNonlinear7(void);
+extern  void *OPS_MCFTBeamFiber2d(void);
 
 extern  void *OPS_DruckerPragerMaterialThermal(void);//L.Jiang [SIF]
 //extern  void *OPS_PlasticDamageConcretePlaneStressThermal(void);//L.Jiang [SIF]
@@ -969,6 +970,14 @@ TclModelBuilderNDMaterialCommand (ClientData clientData, Tcl_Interp *interp, int
        else 
 	 return TCL_ERROR;
      }
+
+    else if (strcmp(argv[1],"MCFTBeamFiber2d") == 0) {
+      void *theMat = OPS_MCFTBeamFiber2d();
+      if (theMat != 0)
+        theMaterial = (NDMaterial *)theMat;
+      else
+        return TCL_ERROR;
+    }
 
     else if (strcmp(argv[1],"Bidirectional") == 0) {
       opserr << "nDMaterial Bidirectional is now a section model, please "

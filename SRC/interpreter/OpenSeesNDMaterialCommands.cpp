@@ -83,6 +83,7 @@ void* OPS_ElasticOrthotropicPlaneStress();
 void* OPS_VonPapaDamage();
 void* OPS_ConcreteMcftNonlinear5();
 void* OPS_ConcreteMcftNonlinear7();
+void* OPS_MCFTBeamFiber2d();
 void* OPS_ASDConcrete3DMaterial();
 void* OPS_FariaPlasticDamage();
 void* OPS_MultiSurfCrack2D();
@@ -215,6 +216,7 @@ namespace {
 	nDMaterialsMap.insert(std::make_pair("VonPapaDamage", &OPS_VonPapaDamage));
 	nDMaterialsMap.insert(std::make_pair("ConcreteMcftNonlinear5", &OPS_ConcreteMcftNonlinear5));
 	nDMaterialsMap.insert(std::make_pair("ConcreteMcftNonlinear7", &OPS_ConcreteMcftNonlinear7));
+	nDMaterialsMap.insert(std::make_pair("MCFTBeamFiber2d", &OPS_MCFTBeamFiber2d));
 	nDMaterialsMap.insert(std::make_pair("ASDConcrete3D", &OPS_ASDConcrete3DMaterial));
 	nDMaterialsMap.insert(std::make_pair("FariaPlasticDamage", &OPS_FariaPlasticDamage));
 	nDMaterialsMap.insert(std::make_pair("FariaPlasticDamage3d", &OPS_FariaPlasticDamage));

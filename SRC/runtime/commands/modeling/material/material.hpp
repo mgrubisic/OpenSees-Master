@@ -127,6 +127,7 @@ extern OPS_Routine OPS_NewFaria1998Material;
 extern OPS_Routine OPS_NewConcreteMaterial;
 #endif
 
+extern OPS_Routine OPS_MCFTBeamFiber2d;
 extern OPS_Routine OPS_FSAMMaterial; // K Kolozvari
 
 #ifdef _HAVE_Damage2p
@@ -209,6 +210,7 @@ static std::unordered_map<std::string, Tcl_CmdProc*> MaterialLibrary = {
   {"DruckerPragerThermal",             dispatch<OPS_DruckerPragerMaterialThermal> },
   {"TruncatedDP",                      dispatch<OPS_LinearCap     > },
   {"FSAM",                             dispatch<OPS_FSAMMaterial  > },
+  {"MCFTBeamFiber2d",                  dispatch<OPS_MCFTBeamFiber2d> },
   {"AcousticMedium",                   dispatch<OPS_AcousticMedium> },
   {"CycLiqCP",                         dispatch<OPS_CycLiqCPMaterial>},
   {"CycLiqCPSP",                       dispatch<OPS_CycLiqCPSPMaterial>},

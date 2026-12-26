@@ -256,6 +256,7 @@
 #include "ElasticIsotropicThreeDimensional.h"
 #include "ElasticOrthotropicThreeDimensional.h"
 #include "ElasticOrthotropicPlaneStress.h"
+#include "MCFTBeamFiber2d.h"
 #include "J2PlaneStrain.h"
 #include "J2PlaneStress.h"
 #include "J2PlateFiber.h"
@@ -2367,6 +2368,9 @@ FEM_ObjectBrokerAllClasses::getNewNDMaterial(int classTag)
 
   case ND_TAG_ElasticOrthotropicThreeDimensional:
     return new ElasticOrthotropicThreeDimensional();
+
+  case ND_TAG_MCFTBeamFiber2d:
+    return new MCFTBeamFiber2d();
 
   case ND_TAG_ElasticOrthotropicPlaneStress:
     return new ElasticOrthotropicPlaneStress();    

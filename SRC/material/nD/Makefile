@@ -80,6 +80,7 @@ OBJS       = NDMaterial.o \
 	MinMaxNDMaterial.o \
 	ConcreteMcftNonLinear5.o \
 	ConcreteMcftNonLinear7.o \
+	MCFTBeamFiber2d.o \
 	CapPlasticity.o \
 	ConcreteS.o \
 	SimplifiedJ2.o \

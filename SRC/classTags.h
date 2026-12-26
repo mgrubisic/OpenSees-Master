@@ -552,6 +552,7 @@
 
 #define ND_TAG_ConcreteMcftNonLinear5 7601
 #define ND_TAG_ConcreteMcftNonLinear7 7602
+#define ND_TAG_MCFTBeamFiber2d 7603
 
 #define ND_TAG_ElasticIsotropicThermal	      7000   //L.Jiang[SIF]
 #define ND_TAG_ElasticIsotropic3DThermal      7001   //L.Jiang[SIF]

@@ -975,6 +975,7 @@ MATERIAL_LIBS   =  $(FE)/material/Material.o \
 	$(FE)/material/nD/FAM_CS.o \
 	$(FE)/material/nD/ConcreteMcftNonLinear5.o \
 	$(FE)/material/nD/ConcreteMcftNonLinear7.o \
+	$(FE)/material/nD/MCFTBeamFiber2d.o \
 	$(FE)/material/nD/InitStressNDMaterial.o \
 	$(FE)/material/nD/InitStrainNDMaterial.o \
 	$(FE)/material/nD/MinMaxNDMaterial.o \
