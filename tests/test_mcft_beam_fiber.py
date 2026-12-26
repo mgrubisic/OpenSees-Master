@@ -142,6 +142,54 @@ def test_dowel_is_elastic_plastic_and_additive():
         assert rb[0] == pytest.approx(ra[0], abs=1e-3)
 
 
+def test_dowel_softens_after_splitting():
+    """Strength taud*(r + (1 - r)*exp(-k/ks)), k = accumulated plastic strain, solved here by bisection."""
+    gd, td, ks, rd = 5.0e5, 800.0, 0.004, 0.2
+    g = _linspace(1e-5, 0.01, 400) + _linspace(0.01, -0.01, 800)[1:]
+    o = _fiber([2e-4] * len(g), g, options=("-dowel", gd, td, "-dowelSoft", ks, rd))
+    gp = k = 0.0
+    for r, x in zip(o, g):
+        t = gd * (x - gp)
+
+        def excess(q):
+            return abs(t) - gd * q - td * (rd + (1.0 - rd) * math.exp(-(k + q) / ks))
+        if excess(0.0) > 0.0:
+            a, b = 0.0, abs(t) / gd
+            for _ in range(100):
+                m = 0.5 * (a + b)
+                a, b = (m, b) if excess(m) > 0.0 else (a, m)
+            gp += math.copysign(a, t)
+            k += a
+            t = gd * (x - gp)
+        assert r[15] == pytest.approx(t, abs=1e-6)
+        assert r[18] == pytest.approx(k, abs=1e-12)
+    assert k > 4 * ks
+
+
+def test_crack_slip_follows_the_rotation_lag():
+    """Slip strains are subtracted from the total strains as in the DSFM; the stresses are coaxial with the rest."""
+    lag, cs = 7.5, 0.55
+    g = _linspace(1e-5, 0.012, 1200)
+    o = _fiber([2e-4 * min(1.0, x / 1e-4) for x in g], g, options=("-softening", 2, "-crackSlip", lag, cs))
+    assert max(math.degrees(abs(r[9] - r[16])) for r in o) == pytest.approx(lag, abs=1e-6)
+    for i in range(100, len(g), 20):
+        ex, ey, ts = o[i][2], o[i][3], o[i][16]
+        gs = g[i] * math.cos(2 * ts) + (ey - ex) * math.sin(2 * ts)
+        assert o[i][17] == pytest.approx(gs, abs=1e-12)
+        nx = ex + 0.5 * gs * math.sin(2 * ts)
+        ny = ey - 0.5 * gs * math.sin(2 * ts)
+        ng = g[i] - gs * math.cos(2 * ts)
+        c, r = 0.5 * (nx + ny), math.hypot(0.5 * (nx - ny), 0.5 * ng)
+        assert math.sin(math.atan2(ng, nx - ny) - 2 * ts) == pytest.approx(0.0, abs=1e-9)
+        assert (o[i][5], o[i][6]) == pytest.approx((c + r, c - r), abs=1e-12)
+        beta = 1.0 / (1.0 + cs * 0.35 * max(0.0, min(400.0, (c + r) / (r - c)) - 0.28) ** 0.8)
+        assert o[i][14] == pytest.approx(beta, rel=1e-9)
+        fs = EY * ey if abs(ey) <= FYY / EY else FYY + BY * EY * (ey - FYY / EY)
+        s1, s2 = o[i][7], o[i][8]
+        assert abs(0.5 * (s1 + s2) - 0.5 * (s1 - s2) * math.cos(2 * ts) + RY * fs) < 0.1  # s22 = 0
+        assert o[i][1] == pytest.approx(0.5 * (s1 - s2) * math.sin(2 * ts), abs=1e-6)
+
+
 def test_dowel_vanishes_when_the_bar_yields():
     fyx = 500e3
     opt = ("-rhox", 0.02, 200e6, fyx, 0.0, "-dowel", 5.0e5, 800.0, "-dowelAxial")
@@ -161,16 +209,17 @@ def test_stirrups_yield():
     assert fsy == pytest.approx(FYY + BY * EY * (ey - FYY / EY), rel=1e-6)
 
 
+@pytest.mark.parametrize("options", [(), ("-softening", 2, "-crackSlip", 7.5, 0.55)])
 @pytest.mark.parametrize("rhoy", [0.0, 0.0005, 0.0025, 0.01])
-def test_random_cyclic_paths_stay_bounded_and_in_equilibrium(rhoy):
+def test_random_cyclic_paths_stay_bounded_and_in_equilibrium(rhoy, options):
     """Generic condensation wrappers can silently return huge stresses on such paths."""
     rng = random.Random(7)
     for amp in (1e-4, 1e-3, 1e-2):
-        for r in _fiber(_walk(rng, amp / 5, 300), _walk(rng, amp / 5, 300), rhoy):
+        for r in _fiber(_walk(rng, amp / 5, 300), _walk(rng, amp / 5, 300), rhoy, options):
             assert all(math.isfinite(x) for x in r)
             assert max(abs(r[0]), abs(r[1])) <= 1.01 * FC
             # s22 from the principal stresses, the angle and the stirrup stress
-            s22 = 0.5 * (r[7] + r[8]) - 0.5 * (r[7] - r[8]) * math.cos(2 * r[9]) + rhoy * r[11]
+            s22 = 0.5 * (r[7] + r[8]) - 0.5 * (r[7] - r[8]) * math.cos(2 * r[16]) + rhoy * r[11]
             assert abs(s22) < 1e-3
 
 
@@ -235,7 +284,8 @@ def _restore_main(db):
 def test_save_and_restore_in_new_process(tmp_path):
     db = str(tmp_path / "db")
     _model(*_history(), options=("-softening", 2, "-rhox", 0.01, 200e6, 550e3, 0.01,
-                                 "-dowel", 5.0e5, 300.0, "-dowelAxial"))
+                                 "-dowel", 5.0e5, 300.0, "-dowelAxial",
+                                 "-dowelSoft", 0.004, 0.2, "-crackSlip", 7.5, 0.55))
     _run(N1)
     ops.database("File", db)
     ops.save(1)
@@ -253,7 +303,9 @@ def test_invalid_data_is_rejected():
     ops.model("basic", "-ndm", 2, "-ndf", 3)
     with pytest.raises(Exception):
         ops.nDMaterial("MCFTBeamFiber2d", 1, FC, 0.5 * FC / EC, EC, FT, RY, EY, FYY, BY)
-    for options in (("-softening", 3), ("-dowel", -1.0, 1.0), ("-dowel", 1.0, 1.0, "-dowelAxial")):
+    for options in (("-softening", 3), ("-dowel", -1.0, 1.0), ("-dowel", 1.0, 1.0, "-dowelAxial"),
+                    ("-dowelSoft", 0.01, 0.2), ("-dowel", 1.0e5, 800.0, "-dowelSoft", 0.001, 0.2),
+                    ("-crackSlip", 7.5, 0.55), ("-softening", 2, "-crackSlip", 30.0, 0.55)):
         with pytest.raises(Exception):
             ops.nDMaterial("MCFTBeamFiber2d", 1, FC, E0, EC, FT, RY, EY, FYY, BY, *options)
 

@@ -22,14 +22,20 @@
 //    then linear softening to res*fc at epscu; reduced by the transverse tensile
 //    strain, either beta = 1/(0.8 + 0.34 eps1/epsc0) <= 1 (Vecchio and Collins, 1986) or
 //    beta = 1/(1 + 0.35*(r - 0.28)^0.8), r = eps1/|eps2| <= 400, which reduces strength and
-//    peak strain (Vecchio and Collins, 1993). The factor 0.55 on the second term is meant for
-//    formulations with crack slip and is not offered, since slip is not modelled here;
+//    peak strain (Vecchio and Collins, 1993). With crack slip the second term is multiplied
+//    by Cs (0.55 in the Disturbed Stress Field Model, 1 without slip);
 //  - tension: linear to ft, then ft*exp(-(eps - ft/Ec)/epsft);
 //  - unloading along the secant to the origin (scalar damage, two histories);
 //    concrete has no plastic strain, so residual deformations come from the steel;
 //  - smeared steel in x and y: bilinear, kinematic hardening, WITH yielding;
-//  - dowel action of the x bars (optional): elastic-plastic shear stress - shear strain.
-// The crack-slip check of the original MCFT is not included.
+//  - dowel action of the x bars (optional): elastic-plastic shear stress - shear strain, whose
+//    strength may decay after cover splitting, r + (1 - r)*exp(-k/ks), k = accumulated plastic slip;
+//  - crack slip (optional), constant rotation lag of the Disturbed Stress Field Model (Vecchio, 2000):
+//    after cracking, the principal stress direction follows that of the total strains with a lag
+//    of at most 'lag' (a play operator, continuous in contrast to the published expression).
+//    The slip strain is the shear strain in the axes of the principal stresses, so the net concrete
+//    strains are simply the normal components of the total strain in these axes.
+// The stress-based slip of the DSFM and the crack check of the original MCFT are not included.
 //
 // The transverse strain eps_y follows from sigma_y = 0. After cracking, sigma_y(eps_y)
 // is generally not monotonic, so Newton iteration may cycle or diverge. Here the
@@ -52,6 +58,8 @@ struct Param {
   int    soft;                // compression softening: 0 none, 1 VC 1986, 2 VC 1993 (e1/e2 form)
   double Gd, td;              // dowel: stiffness and strength per unit fiber area
   int    dax;                 // 1: dowel strength reduced by sqrt(1 - (fsx/fyx)^2)
+  double ks, rd;              // dowel softening: decay shear strain (0: none), residual ratio
+  double lag, cs;             // crack slip: rotation lag [rad] (0: none), factor Cs in the 1993 softening
 };
 
 struct Hist {
@@ -59,10 +67,12 @@ struct Hist {
   double epx, epy;            // plastic strains of the smeared steel
   double ey;                  // transverse strain
   double gp;                  // plastic shear strain of the dowel
+  double gk;                  // accumulated plastic shear strain of the dowel
+  double ts;                  // direction of the principal stresses
 };
 
 struct Point {                // extra output
-  double e1, e2, s1, s2, theta, fsx, fsy, beta, tdw;
+  double e1, e2, s1, s2, theta, fsx, fsy, beta, tdw, thetas, gs;
 };
 
 inline double envC(const Param &p, double k)
@@ -101,7 +111,23 @@ inline void stress(const Param &p, const Hist &hc, double ex, double ey, double 
   ht.ey = ey;
   double c = 0.5 * (ex + ey), d = 0.5 * (ex - ey), h = 0.5 * g;
   double R = sqrt(d * d + h * h);
-  double e1 = c + R, e2 = c - R;
+  double c2 = R > 0.0 ? d / R : 1.0, sn = R > 0.0 ? h / R : 0.0;   // direction of s1 (double angle)
+  double Rn = R, gs = 0.0, te = 0.5 * atan2(h, d);
+  ht.ts = te;
+  if (p.lag > 0.0 && hc.kt > p.ft / p.Ec) {
+    const double pi = 3.14159265358979323846;
+    double dt = te - hc.ts;                                // in (-pi/2, pi/2]
+    dt -= pi * floor(dt / pi + 0.5);
+    double lg = 0.5 * pi - fabs(dt);                       // at 90 degrees the principal axes swap:
+    if (lg > p.lag) lg = p.lag;                            // the lag vanishes there, otherwise its
+    if (fabs(dt) > lg) dt = dt > 0.0 ? lg : -lg;           // sign, and the stress, would jump
+    ht.ts = te - dt;
+    Rn = R * cos(2.0 * dt);
+    gs = 2.0 * R * sin(2.0 * dt);
+    c2 = cos(2.0 * ht.ts);
+    sn = sin(2.0 * ht.ts);
+  }
+  double e1 = c + Rn, e2 = c - Rn;                         // net principal strains
   if (e1 > ht.kt) ht.kt = e1;
   if (-e2 > ht.kc) ht.kc = -e2;
 
@@ -115,7 +141,7 @@ inline void stress(const Param &p, const Hist &hc, double ex, double ey, double 
   }
   else if (p.soft == 2 && e1 > 0.0) {
     double rr = e1 < 400.0 * k ? e1 / k : 400.0;
-    if (rr > 0.28) beta = 1.0 / (1.0 + 0.35 * pow(rr - 0.28, 0.8));
+    if (rr > 0.28) beta = 1.0 / (1.0 + p.cs * 0.35 * pow(rr - 0.28, 0.8));
     if (k < beta * p.e0) fk = beta * envC(p, k / beta);   // peak at beta*e0,
     else if (k < p.e0) fk = beta * p.fc;                  // plateau up to e0,
     else fk *= beta;                                      // then the reduced base curve
@@ -125,7 +151,6 @@ inline void stress(const Param &p, const Hist &hc, double ex, double ey, double 
   double s2 = e2 > 0.0 ? Et * e2 : Es * e2;
 
   double m = 0.5 * (s1 + s2), r = 0.5 * (s1 - s2);
-  double c2 = R > 0.0 ? d / R : 1.0, sn = R > 0.0 ? h / R : 0.0;
   double fsx = p.rx > 0.0 ? steel(p.Ex, p.fyx, p.bx, ex, ht.epx) : 0.0;
   double fsy = p.ry > 0.0 ? steel(p.Ey, p.fyy, p.by, ey, ht.epy) : 0.0;
   s[0] = m + r * c2 + p.rx * fsx;
@@ -139,15 +164,35 @@ inline void stress(const Param &p, const Hist &hc, double ex, double ey, double 
       tu *= w * w < 1.0 ? sqrt(1.0 - w * w) : 0.0;
     }
     tdw = p.Gd * (g - ht.gp);
-    if (fabs(tdw) > tu) {
-      tdw = tdw > 0.0 ? tu : -tu;
-      ht.gp = g - tdw / p.Gd;
+    if (p.ks <= 0.0) {
+      if (fabs(tdw) > tu) {
+        tdw = tdw > 0.0 ? tu : -tu;
+        ht.gk += fabs(g - tdw / p.Gd - ht.gp);
+        ht.gp = g - tdw / p.Gd;
+      }
+    }
+    else {
+      // implicit return; the root is unique if Gd*ks > (1 - rd)*td, and Newton iteration
+      // from the right end is monotonic
+      double a = fabs(tdw), q0 = (1.0 - p.rd) * tu * exp(-ht.gk / p.ks);
+      if (a > p.rd * tu + q0) {
+        double x = a / p.Gd;
+        for (int i = 0; i < 50; i++) {
+          double q1 = q0 * exp(-x / p.ks);
+          double dx = (a - p.Gd * x - p.rd * tu - q1) / (p.Gd - q1 / p.ks);
+          x += dx;
+          if (fabs(dx) <= 1.0e-14 * (1.0 + x)) break;
+        }
+        ht.gk += x;
+        ht.gp += tdw > 0.0 ? x : -x;
+        tdw = p.Gd * (g - ht.gp);
+      }
     }
     s[2] += tdw;
   }
   if (q) {
     q->e1 = e1; q->e2 = e2; q->s1 = s1; q->s2 = s2;
-    q->theta = 0.5 * atan2(h, d);
+    q->theta = te; q->thetas = ht.ts; q->gs = gs;
     q->fsx = fsx; q->fsy = fsy; q->beta = beta; q->tdw = tdw;
   }
 }
