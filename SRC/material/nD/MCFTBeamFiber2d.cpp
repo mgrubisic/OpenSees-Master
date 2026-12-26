@@ -35,18 +35,20 @@ Vector MCFTBeamFiber2d::stress(2);
 Vector MCFTBeamFiber2d::strain(2);
 Matrix MCFTBeamFiber2d::tangent(2,2);
 
-static const mcft::Hist zeroHist = {0.0, 0.0, 0.0, 0.0, 0.0};
+static const mcft::Hist zeroHist = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
 // nDMaterial MCFTBeamFiber2d tag fc epsc0 Ec ft rhoy Ey fyy by
 //   <-epscu epscu> <-fcres ratio> <-epsft epsft> <-rhox rhox Ex fyx bx>
-//   <-noSoftening> <-rho rho>
+//   <-softening type> <-dowel Gd taud> <-dowelAxial> <-rho rho>
+// softening type: 0 none, 1 Vecchio-Collins 1986 (default), 2 Vecchio-Collins 1993 (e1/e2 form);
+// -noSoftening is the same as -softening 0
 void *OPS_MCFTBeamFiber2d(void)
 {
   if (OPS_GetNumRemainingInputArgs() < 9) {
     opserr << "WARNING insufficient arguments\n"
            << "Want: nDMaterial MCFTBeamFiber2d tag fc epsc0 Ec ft rhoy Ey fyy by "
            << "<-epscu epscu> <-fcres ratio> <-epsft epsft> <-rhox rhox Ex fyx bx> "
-           << "<-noSoftening> <-rho rho>\n";
+           << "<-softening type> <-dowel Gd taud> <-dowelAxial> <-rho rho>\n";
     return 0;
   }
 
@@ -67,6 +69,7 @@ void *OPS_MCFTBeamFiber2d(void)
   p.ry = d[4]; p.Ey = d[5]; p.fyy = d[6]; p.by = d[7];
   p.rx = 0.0; p.Ex = 0.0; p.fyx = 0.0; p.bx = 0.0;
   p.ecu = 2.5*p.e0; p.res = 0.1; p.soft = 1;
+  p.Gd = 0.0; p.td = 0.0; p.dax = 0;
   p.ef = p.Ec > 0.0 ? 10.0*p.ft/p.Ec : 0.0;
   double rho = 0.0;
 
@@ -80,23 +83,37 @@ void *OPS_MCFTBeamFiber2d(void)
     else if (strcmp(opt, "-epsft") == 0) v = &p.ef;
     else if (strcmp(opt, "-rho") == 0) v = &rho;
     else if (strcmp(opt, "-rhox") == 0) { v = x; num = 4; }
+    else if (strcmp(opt, "-dowel") == 0) { v = x; num = 2; }
     else if (strcmp(opt, "-noSoftening") == 0) { p.soft = 0; continue; }
+    else if (strcmp(opt, "-dowelAxial") == 0) { p.dax = 1; continue; }
+    else if (strcmp(opt, "-softening") == 0) {
+      if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetIntInput(&num, &p.soft) < 0 || p.soft < 0 || p.soft > 2) {
+        opserr << "WARNING nDMaterial MCFTBeamFiber2d " << tag << ": -softening needs 0, 1 or 2\n";
+        return 0;
+      }
+      continue;
+    }
     else {
       opserr << "WARNING nDMaterial MCFTBeamFiber2d " << tag << ": unknown option " << opt << endln;
       return 0;
     }
-    bool x4 = (v == x);
+    int nx = (v == x) ? num : 0;
     if (OPS_GetNumRemainingInputArgs() < num || OPS_GetDoubleInput(&num, v) < 0) {
       opserr << "WARNING nDMaterial MCFTBeamFiber2d " << tag << ": invalid value for " << opt << endln;
       return 0;
     }
-    if (x4) { p.rx = x[0]; p.Ex = x[1]; p.fyx = x[2]; p.bx = x[3]; }
+    if (nx == 2) { p.Gd = x[0]; p.td = x[1]; }
+    if (nx == 4) { p.rx = x[0]; p.Ex = x[1]; p.fyx = x[2]; p.bx = x[3]; }
   }
   p.ecu = fabs(p.ecu);
+  if (p.dax && (p.Gd <= 0.0 || p.rx <= 0.0)) {
+    opserr << "WARNING nDMaterial MCFTBeamFiber2d " << tag << ": -dowelAxial needs -dowel and -rhox\n";
+    return 0;
+  }
 
   if (p.fc <= 0.0 || p.e0 <= 0.0 || p.Ec*p.e0 < p.fc || p.ft <= 0.0 || p.ef <= 0.0 ||
       p.ecu <= p.e0 || p.res < 0.0 || p.res > 1.0 || p.ry < 0.0 || p.rx < 0.0 ||
-      p.by < 0.0 || p.by >= 1.0 || p.bx < 0.0 || p.bx >= 1.0 ||
+      p.Gd < 0.0 || p.td < 0.0 || p.by < 0.0 || p.by >= 1.0 || p.bx < 0.0 || p.bx >= 1.0 ||
       (p.ry > 0.0 && (p.Ey <= 0.0 || p.fyy <= 0.0)) || (p.rx > 0.0 && (p.Ex <= 0.0 || p.fyx <= 0.0))) {
     opserr << "WARNING nDMaterial MCFTBeamFiber2d " << tag << ": inadmissible data; required: "
            << "fc, epsc0, ft, epsft > 0, Ec*epsc0 >= fc, epscu > epsc0, 0 <= fcres <= 1, "
@@ -248,17 +265,19 @@ MCFTBeamFiber2d::Print(OPS_Stream &s, int flag)
     << ", epscu " << p.ecu << ", residual " << p.res << ", epsft " << p.ef
     << ", compression softening " << p.soft << endln;
   s << "  steel y: rho " << p.ry << ", E " << p.Ey << ", fy " << p.fyy << ", b " << p.by << endln;
-  s << "  steel x: rho " << p.rx << ", E " << p.Ex << ", fy " << p.fyx << ", b " << p.bx << endln;
+  s << "  steel x: rho " << p.rx << ", E " << p.Ex << ", fy " << p.fyx << ", b " << p.bx
+    << "; dowel: G " << p.Gd << ", strength " << p.td << ", axial reduction " << p.dax << endln;
 }
 
 int
 MCFTBeamFiber2d::sendSelf(int commitTag, Channel &theChannel)
 {
-  static Vector data(25);
-  const double v[25] = {double(this->getTag()), rho, p.fc, p.e0, p.Ec, p.ft, p.ecu, p.res, p.ef,
+  static Vector data(29);
+  const double v[29] = {double(this->getTag()), rho, p.fc, p.e0, p.Ec, p.ft, p.ecu, p.res, p.ef,
                         p.ry, p.Ey, p.fyy, p.by, p.rx, p.Ex, p.fyx, p.bx, double(p.soft),
-                        C.kt, C.kc, C.epx, C.epy, C.ey, eC[0], eC[1]};
-  for (int i = 0; i < 25; i++)
+                        C.kt, C.kc, C.epx, C.epy, C.ey, eC[0], eC[1],
+                        p.Gd, p.td, double(p.dax), C.gp};
+  for (int i = 0; i < 29; i++)
     data(i) = v[i];
   int res = theChannel.sendVector(this->getDbTag(), commitTag, data);
   if (res < 0)
@@ -269,7 +288,7 @@ MCFTBeamFiber2d::sendSelf(int commitTag, Channel &theChannel)
 int
 MCFTBeamFiber2d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 {
-  static Vector data(25);
+  static Vector data(29);
   int res = theChannel.recvVector(this->getDbTag(), commitTag, data);
   if (res < 0) {
     opserr << "MCFTBeamFiber2d::recvSelf - failed to receive data\n";
@@ -284,15 +303,17 @@ MCFTBeamFiber2d::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &
   p.soft = int(data(17));
   C.kt = data(18); C.kc = data(19); C.epx = data(20); C.epy = data(21); C.ey = data(22);
   eC[0] = data(23); eC[1] = data(24);
+  p.Gd = data(25); p.td = data(26); p.dax = int(data(27)); C.gp = data(28);
   return this->revertToLastCommit();
 }
 
 Response *
 MCFTBeamFiber2d::setResponse(const char **argv, int argc, OPS_Stream &s)
 {
-  // e11, e22, g12, e1, e2, s1, s2, theta, fsx, fsy, max tensile, max compressive principal strain
+  // e11, e22, g12, e1, e2, s1, s2, theta, fsx, fsy, max tensile, max compressive principal strain,
+  // softening factor beta, dowel shear stress
   if (argc > 0 && strcmp(argv[0], "state") == 0) {
-    static Vector v(12);
+    static Vector v(14);
     return new MaterialResponse(this, 101, v);
   }
   return NDMaterial::setResponse(argv, argc, s);
@@ -302,7 +323,7 @@ int
 MCFTBeamFiber2d::getResponse(int responseID, Information &matInfo)
 {
   if (responseID == 101) {
-    static Vector v(12);
+    static Vector v(14);
     double s[3];
     mcft::Hist h;
     mcft::Point q;
@@ -310,6 +331,7 @@ MCFTBeamFiber2d::getResponse(int responseID, Information &matInfo)
     v(0) = eT[0]; v(1) = T.ey; v(2) = eT[1];
     v(3) = q.e1; v(4) = q.e2; v(5) = q.s1; v(6) = q.s2; v(7) = q.theta;
     v(8) = q.fsx; v(9) = q.fsy; v(10) = h.kt; v(11) = h.kc;
+    v(12) = q.beta; v(13) = q.tdw;
     return matInfo.setVector(v);
   }
   return NDMaterial::getResponse(responseID, matInfo);

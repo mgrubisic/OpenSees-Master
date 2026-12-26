@@ -8,6 +8,11 @@ on:
     branches: [master]
 
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Build Mac OS as well
+        type: boolean
+        default: false
 
 jobs:
   build-ubuntu:
@@ -83,9 +88,9 @@ jobs:
 
   build-mac-conan:
     name: Build Mac OS
-    # macOS izgradnja se pokreće samo ručno (workflow_dispatch): projekt objavljuje
+    # macOS izgradnja se pokreće samo ručno, uz uključen ulaz "macos": projekt objavljuje
     # samo Linux i Windows buildove, a macOS runner se u ovom repozitoriju ne dodjeljuje.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.macos
     runs-on: macos-latest
     timeout-minutes: 30
     steps:

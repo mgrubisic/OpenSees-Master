@@ -33,12 +33,12 @@ def _walk(rng, sigma, n):
     return out
 
 
-def _model(exx, gxy, rhoy=RY):
+def _model(exx, gxy, rhoy=RY, options=()):
     """One unit-area fiber with prescribed strains (e11, g12) at pseudo-times 1, 2, ..."""
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 3)
     ops.nDMaterial("MCFTBeamFiber2d", 1, -FC, -E0, EC, FT, rhoy, EY, FYY, BY,
-                   "-epscu", ECU, "-fcres", RES, "-epsft", EF)
+                   "-epscu", ECU, "-fcres", RES, "-epsft", EF, *options)
     ops.section("NDFiber", 1)
     ops.fiber(0.0, 0.0, 1.0, 1)
     ops.node(1, 0.0, 0.0)
@@ -75,12 +75,12 @@ def _run(n):
     return out
 
 
-def _fiber(exx, gxy, rhoy=RY):
-    _model(exx, gxy, rhoy)
+def _fiber(exx, gxy, rhoy=RY, options=()):
+    _model(exx, gxy, rhoy, options)
     return _run(len(gxy))
 
 
-def _reference(ex, ey, g):
+def _reference(ex, ey, g, softening=1):
     """(s11, s22, s12) for monotonic principal strains, from the principal directions."""
     c, r = 0.5 * (ex + ey), math.hypot(0.5 * (ex - ey), 0.5 * g)
     th = 0.5 * math.atan2(g, ex - ey)
@@ -93,7 +93,14 @@ def _reference(ex, ey, g):
             n, k = -e / E0, EC * E0 / FC
             f = FC * (k * n - n * n) / (1 + (k - 2) * n) if n < 1 else \
                 FC * max(RES, 1 - (1 - RES) * (-e - E0) / (ECU - E0))
-            s.append(-f / max(1.0, 0.8 + 0.34 * max(e1, 0.0) / E0))
+            if softening == 1:
+                f /= max(1.0, 0.8 + 0.34 * max(e1, 0.0) / E0)
+            else:  # Vecchio and Collins (1993): strength and peak strain are both reduced
+                cd = 0.35 * max(0.0, min(400.0, max(e1, 0.0) / -e) - 0.28) ** 0.8
+                b = 1.0 / (1.0 + cd)
+                m = min(n / b, 1.0)
+                f = b * (FC * (k * m - m * m) / (1 + (k - 2) * m) if n < 1 else f)
+            s.append(-f)
     cc, ss, cs = math.cos(th) ** 2, math.sin(th) ** 2, math.cos(th) * math.sin(th)
     ep = FYY / EY
     fs = EY * ey if abs(ey) <= ep else math.copysign(FYY + BY * EY * (abs(ey) - ep), ey)
@@ -108,6 +115,41 @@ def test_monotonic_shear_against_independent_solution():
         assert abs(sy) < 0.1  # s22 = 0
         assert o[i][0] == pytest.approx(sx, abs=0.5)
         assert o[i][1] == pytest.approx(txy, abs=0.5)
+
+
+def test_softening_1993_against_independent_solution():
+    g = _linspace(1e-5, 0.012, 1200)
+    o = _fiber([2e-4 * min(1.0, x / 1e-4) for x in g], g, options=("-softening", 2))
+    for i in range(20, len(g), 20):
+        sx, sy, txy = _reference(o[i][2], o[i][3], g[i], 2)
+        assert abs(sy) < 0.1
+        assert o[i][0] == pytest.approx(sx, abs=0.5)
+        assert o[i][1] == pytest.approx(txy, abs=0.5)
+    assert min(r[14] for r in o) < 0.7  # beta
+
+
+def test_dowel_is_elastic_plastic_and_additive():
+    gd, td = 5.0e5, 800.0
+    g = _linspace(1e-5, 0.006, 300) + _linspace(0.006, -0.006, 600)[1:]
+    ex = [2e-4] * len(g)
+    a, b = _fiber(ex, g), _fiber(ex, g, options=("-dowel", gd, td))
+    gp = 0.0
+    for ra, rb, x in zip(a, b, g):
+        t = max(-td, min(td, gd * (x - gp)))
+        gp = x - t / gd
+        assert rb[15] == pytest.approx(t, abs=1e-6)
+        assert rb[1] - ra[1] == pytest.approx(t, abs=1e-3)
+        assert rb[0] == pytest.approx(ra[0], abs=1e-3)
+
+
+def test_dowel_vanishes_when_the_bar_yields():
+    fyx = 500e3
+    opt = ("-rhox", 0.02, 200e6, fyx, 0.0, "-dowel", 5.0e5, 800.0, "-dowelAxial")
+    ex = _linspace(0.0, 1.2 * fyx / 200e6, 200)
+    o = _fiber(ex, _linspace(1e-5, 0.02, 200), options=opt)
+    for r, e in list(zip(o, ex))[50:]:
+        w = min(1.0, 200e6 * e / fyx)
+        assert r[15] == pytest.approx(800.0 * math.sqrt(max(0.0, 1.0 - w * w)), abs=1e-3)
 
 
 def test_stirrups_yield():
@@ -192,7 +234,8 @@ def _restore_main(db):
 
 def test_save_and_restore_in_new_process(tmp_path):
     db = str(tmp_path / "db")
-    _model(*_history())
+    _model(*_history(), options=("-softening", 2, "-rhox", 0.01, 200e6, 550e3, 0.01,
+                                 "-dowel", 5.0e5, 300.0, "-dowelAxial"))
     _run(N1)
     ops.database("File", db)
     ops.save(1)
@@ -210,6 +253,9 @@ def test_invalid_data_is_rejected():
     ops.model("basic", "-ndm", 2, "-ndf", 3)
     with pytest.raises(Exception):
         ops.nDMaterial("MCFTBeamFiber2d", 1, FC, 0.5 * FC / EC, EC, FT, RY, EY, FYY, BY)
+    for options in (("-softening", 3), ("-dowel", -1.0, 1.0), ("-dowel", 1.0, 1.0, "-dowelAxial")):
+        with pytest.raises(Exception):
+            ops.nDMaterial("MCFTBeamFiber2d", 1, FC, E0, EC, FT, RY, EY, FYY, BY, *options)
 
 
 if __name__ == "__main__":
